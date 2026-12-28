@@ -14,7 +14,6 @@ static HOST: AtomicPtr<Uni2AddonHost> = AtomicPtr::new(ptr::null_mut());
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 const LOG_INFO: i32 = 0;
-const LOG_ERROR: i32 = 2;
 
 unsafe fn log(host: &Uni2AddonHost, level: i32, message: &'static [u8]) {
     if let Some(callback) = host.log {
@@ -40,13 +39,6 @@ pub unsafe extern "system" fn UNI2_AddonInit(
 
     let host = unsafe { &*host };
     if host.api_version != UNI2_ADDON_API_VERSION {
-        unsafe {
-            log(
-                host,
-                LOG_ERROR,
-                b"Match Recorder Rust: incompatible UNI2 add-on API version\0",
-            );
-        }
         return false;
     }
 
@@ -83,11 +75,7 @@ pub unsafe extern "system" fn UNI2_AddonShutdown() {
     if !host.is_null() {
         let host = unsafe { &*host };
         unsafe {
-            log(
-                host,
-                LOG_INFO,
-                b"Match Recorder Rust core shutdown\0",
-            );
+            log(host, LOG_INFO, b"Match Recorder Rust core shutdown\0");
         }
     }
 }
@@ -95,12 +83,14 @@ pub unsafe extern "system" fn UNI2_AddonShutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::{align_of, size_of};
+    use std::mem::{align_of, offset_of, size_of};
 
     #[test]
-    fn abi_structures_have_c_compatible_alignment() {
+    fn host_structure_matches_the_abi_v7_pointer_layout() {
+        let pointer_size = size_of::<usize>();
         assert!(align_of::<Uni2AddonHost>() >= align_of::<u32>());
-        assert!(size_of::<Uni2AddonHost>() > size_of::<u32>());
+        assert_eq!(offset_of!(Uni2AddonHost, log), pointer_size * 4);
+        assert_eq!(size_of::<Uni2AddonHost>(), pointer_size * 65);
         assert_eq!(size_of::<bool>(), 1);
     }
 
