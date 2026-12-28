@@ -5,9 +5,9 @@
 ## Visão geral
 
 A DLL `MatchRecorderCore.dll` é um binário **Win32 x86 (PE32)** estático, compilado no Linux com
-llvm-mingw i686. Ela embute FFmpeg 7.1.1 e x264; as bibliotecas estáticas são geradas a partir das
-fontes fixadas em `third_party/dist` pelo `make deps` (ou restauradas do asset pronto de release). O
-add-on Lua e o logo são copiados sem transformação.
+llvm-mingw i686. Ela embute FFmpeg 7.1.1 e x264; as bibliotecas estáticas são geradas localmente a
+partir das fontes fixadas em `third_party/dist` pelo `make deps`. O GitHub Release não fornece um
+asset separado de dependências. O add-on Lua e o logo são copiados sem transformação.
 
 ```
 native/src/*.cpp + native/include/AddonApi.h + FFmpeg/x264 estáticos (third_party/dist)
@@ -40,9 +40,8 @@ arquivos de execução (ou use o gerenciador de mods).
 
 As bibliotecas estáticas FFmpeg/x264 não ficam no git. O `make deps` baixa os tarballs fixados,
 confere os checksums SHA-256 e compila tudo em `third_party/dist` (detalhes em
-[../../third_party/README.md](../../third_party/README.md)). Como alternativa, baixe
-`MatchRecorder-<versão>-win32-deps.zip` nos GitHub Releases e extraia na raiz do repositório; ele
-popula `third_party/dist` com os mesmos headers e bibliotecas.
+[../../third_party/README.md](../../third_party/README.md)). Não existe ZIP pré-compilado dessas
+dependências nos GitHub Releases.
 
 ## Bibliotecas de terceiros
 
@@ -139,9 +138,8 @@ O código é C++17 + Win32/D3D9 e não usa APIs exclusivas do Linux. Para gerar 
 
 1. Instale um toolchain **i686 MinGW/LLVM-MinGW** (32-bit, ex.: MSYS2 `mingw-w64-i686-gcc` ou
    llvm-mingw i686).
-2. Obtenha as bibliotecas estáticas i686: extraia `MatchRecorder-<versão>-win32-deps.zip` do release
-   na raiz do repositório (fornece `third_party/dist/include` e `third_party/dist/lib`) ou recompile
-   FFmpeg/x264 para o mesmo ABI conforme [../../third_party/README.md](../../third_party/README.md).
+2. Compile localmente as bibliotecas estáticas i686 do FFmpeg/x264 com `make deps`, conforme
+   [../../third_party/README.md](../../third_party/README.md).
 3. Compile os mesmos `native/src/*.cpp` com
    `-std=c++17 -O2 -Inative/include -Ithird_party/dist/include` e linke como DLL com as mesmas
    bibliotecas (`-Wl,--kill-at` no lld/MinGW).
@@ -221,8 +219,8 @@ O release normal é publicado executando o workflow em [GitHub Actions](https://
 Ignorados pelo git:
 
 - `build/` — objetos, DLL compilada e diretórios temporários de empacotamento.
-- `dist/` — zips/checksums de release e tarballs de fonte (`make package`, `make release`).
-- `third_party/dist/` — bibliotecas e headers gerados pelo `make deps` (ou extraídos do asset de deps).
+- `dist/` — ZIP do add-on e checksum gerados por `make package` (o alvo local opcional `make release` também cria bundles adicionais).
+- `third_party/dist/` — bibliotecas e headers gerados localmente pelo `make deps`.
 - `third_party/cache/` — tarballs de fonte baixados e verificados.
 - `third_party/src/` — árvore temporária de build e logs durante o `make deps`.
 - `tests/harness_work/` — diretório temporário do `dll_harness`.
