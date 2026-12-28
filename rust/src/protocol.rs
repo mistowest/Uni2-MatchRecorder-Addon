@@ -113,6 +113,8 @@ pub enum IpcEventKind {
     Finish,
     Abort,
     Shutdown,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -168,11 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn ignores_unknown_fields_for_forward_compatibility() {
+    fn ignores_unknown_fields_and_event_types_for_forward_compatibility() {
         let event: IpcEvent = serde_json::from_str(
-            r#"{"id":1,"type":"prepare","job":"job-a","payload":{"offline":false,"future":true},"future_field":42}"#,
+            r#"{"id":1,"type":"future_event","job":"job-a","payload":{"offline":false,"future":true},"future_field":42}"#,
         )
-        .expect("unknown fields are ignored");
-        assert_eq!(event.kind, IpcEventKind::Prepare);
+        .expect("unknown event types and fields are ignored");
+        assert_eq!(event.kind, IpcEventKind::Unknown);
     }
 }

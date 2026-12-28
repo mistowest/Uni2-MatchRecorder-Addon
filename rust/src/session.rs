@@ -32,6 +32,7 @@ pub enum ApplyOutcome {
     IgnoredStale,
     IgnoredUnrelatedJob,
     Prepared,
+    Replaced { previous_job: String, new_job: String },
     MatchStarted { match_index: u32 },
     MatchEnded { match_index: u32 },
     ReplayOnly,
@@ -68,19 +69,24 @@ impl RecorderSession {
 
         match event.kind {
             IpcEventKind::Prepare => {
-                let job = required_job(event)?;
-                if self.active_job.as_deref() == Some(job.as_str()) {
+                let new_job = required_job(event)?;
+                if self.active_job.as_deref() == Some(new_job.as_str()) {
                     self.offline = event.payload.offline;
                     return Ok(ApplyOutcome::Noop);
                 }
-                self.active_job = Some(job);
+
+                let previous_job = self.active_job.replace(new_job.clone());
                 self.phase = SessionPhase::Capturing;
                 self.offline = event.payload.offline;
                 self.match_active = false;
                 self.match_index = 0;
                 self.matches_started = 0;
                 self.matches_ended = 0;
-                Ok(ApplyOutcome::Prepared)
+
+                Ok(match previous_job {
+                    Some(previous_job) => ApplyOutcome::Replaced { previous_job, new_job },
+                    None => ApplyOutcome::Prepared,
+                })
             }
             IpcEventKind::Started => {
                 if !self.is_active_job(&event.job) {
@@ -107,7 +113,18 @@ impl RecorderSession {
                 self.match_active = false;
                 Ok(ApplyOutcome::MatchEnded { match_index: index })
             }
-            IpcEventKind::Finish | IpcEventKind::Shutdown => {
+            IpcEventKind::Finish => {
+                if !self.is_active_job(&event.job) {
+                    return Ok(ApplyOutcome::IgnoredUnrelatedJob);
+                }
+                let job = self.active_job.take().expect("active job was checked");
+                self.reset_capture();
+                Ok(ApplyOutcome::Finalize {
+                    job,
+                    reason: event.payload.reason.clone(),
+                })
+            }
+            IpcEventKind::Shutdown => {
                 let Some(job) = self.active_job.take() else {
                     self.reset_capture();
                     return Ok(ApplyOutcome::Noop);
@@ -119,13 +136,14 @@ impl RecorderSession {
                 })
             }
             IpcEventKind::Abort => {
-                let Some(job) = self.active_job.take() else {
-                    self.reset_capture();
-                    return Ok(ApplyOutcome::Noop);
-                };
+                if !self.is_active_job(&event.job) {
+                    return Ok(ApplyOutcome::IgnoredUnrelatedJob);
+                }
+                let job = self.active_job.take().expect("active job was checked");
                 self.reset_capture();
                 Ok(ApplyOutcome::Aborted { job })
             }
+            IpcEventKind::Unknown => Ok(ApplyOutcome::Noop),
         }
     }
 
@@ -231,5 +249,28 @@ mod tests {
         session.apply(&prepare, 1_000).unwrap();
         assert_eq!(session.apply(&abort, 1_000).unwrap(), ApplyOutcome::Aborted { job: "series-a".into() });
         assert_eq!(session.phase, SessionPhase::Idle);
+    }
+
+    #[test]
+    fn a_new_series_reports_the_previous_job_for_finalization() {
+        let mut session = RecorderSession::default();
+        let first = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
+        let second = event(2, IpcEventKind::Prepare, "series-b", EventPayload::default());
+        session.apply(&first, 1_000).unwrap();
+        assert_eq!(session.apply(&second, 1_000).unwrap(), ApplyOutcome::Replaced {
+            previous_job: "series-a".into(),
+            new_job: "series-b".into(),
+        });
+        assert_eq!(session.active_job.as_deref(), Some("series-b"));
+    }
+
+    #[test]
+    fn finish_for_an_unrelated_job_cannot_stop_the_active_series() {
+        let mut session = RecorderSession::default();
+        let prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
+        let finish = event(2, IpcEventKind::Finish, "series-b", EventPayload::default());
+        session.apply(&prepare, 1_000).unwrap();
+        assert_eq!(session.apply(&finish, 1_000).unwrap(), ApplyOutcome::IgnoredUnrelatedJob);
+        assert_eq!(session.active_job.as_deref(), Some("series-a"));
     }
 }
