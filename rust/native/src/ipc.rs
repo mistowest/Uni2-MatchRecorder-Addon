@@ -90,6 +90,8 @@ fn run(addon_dir: PathBuf) {
     let mut last_command_seq = 0_u64;
     let mut session = RecorderSession::default();
     let mut jobs = JobRegistry::default();
+    let history_path = addon_dir.join("work").join("history.json");
+    let mut history_snapshot = load_history(&history_path, &mut jobs);
     let mut host = HostState::default();
 
     while RUNNING.load(Ordering::Acquire) {
@@ -115,6 +117,10 @@ fn run(addon_dir: PathBuf) {
                     process_pending_events(&state, &mut session, &mut jobs, &settings, unix_epoch_seconds())
                 {
                     host.last_error = format!("failed to observe Lua event: {error}");
+                } else if let Err(error) =
+                    persist_history_if_changed(&history_path, &jobs, &mut history_snapshot)
+                {
+                    host.last_error = format!("failed to persist recording history: {error}");
                 }
 
                 host.active_job.clone_from(&session.active_job);
@@ -415,6 +421,59 @@ fn project_jobs(jobs: &JobRegistry) -> Vec<JobSummary> {
         .collect()
 }
 
+fn load_history(path: &Path, jobs: &mut JobRegistry) -> Vec<u8> {
+    let content = match fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return serde_json::to_vec(&jobs.history()).unwrap_or_default();
+        }
+        Err(_) => return serde_json::to_vec(&jobs.history()).unwrap_or_default(),
+    };
+
+    if let Ok(entries) = serde_json::from_slice::<Vec<HistoryEntry>>(&content) {
+        for entry in entries {
+            if entry.is_persistable() {
+                jobs.register(entry, None);
+            }
+        }
+        return serde_json::to_vec(&jobs.history()).unwrap_or_default();
+    }
+
+    // Preserve an unreadable legacy file until a valid completed job changes history.
+    content
+}
+
+fn persist_history_if_changed(
+    path: &Path,
+    jobs: &JobRegistry,
+    previous: &mut Vec<u8>,
+) -> std::io::Result<()> {
+    let content = serde_json::to_vec(&jobs.history()).map_err(|error| {
+        std::io::Error::other(format!("history JSON serialization failed: {error}"))
+    })?;
+    if content == *previous {
+        return Ok(());
+    }
+
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "history path has no parent",
+        )
+    })?;
+    fs::create_dir_all(parent)?;
+
+    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    fs::write(&temp, &content)?;
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error);
+    }
+
+    *previous = content;
+    Ok(())
+}
+
 fn read_state(path: &Path) -> Option<IpcState> {
     let content = match fs::read_to_string(path) {
         Ok(content) => content,
@@ -474,6 +533,69 @@ mod tests {
             time: 0,
             payload: EventPayload::default(),
         }
+    }
+
+    #[test]
+    fn history_is_loaded_and_persisted_in_the_legacy_work_directory() {
+        let dir = temp_dir();
+        let history_path = dir.join("work").join("history.json");
+        let original = HistoryEntry {
+            job: "finished-series".into(),
+            status: "ok".into(),
+            title: "finished-series".into(),
+            created_epoch: 100.0,
+            ..HistoryEntry::default()
+        };
+        let mut jobs = JobRegistry::default();
+        jobs.register(original, None);
+        let mut snapshot = Vec::new();
+
+        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
+            .expect("completed history is written atomically");
+        assert!(history_path.is_file());
+
+        let mut restored = JobRegistry::default();
+        let restored_snapshot = load_history(&history_path, &mut restored);
+        assert_eq!(restored.latest(1)[0].entry.job, "finished-series");
+        assert_eq!(restored.history().len(), 1);
+        assert_eq!(restored_snapshot, snapshot);
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn history_persistence_ignores_active_jobs_and_does_not_rewrite_unchanged_data() {
+        let dir = temp_dir();
+        let history_path = dir.join("work").join("history.json");
+        let mut jobs = JobRegistry::default();
+        jobs.register(
+            HistoryEntry {
+                job: "active-series".into(),
+                status: "recording".into(),
+                ..HistoryEntry::default()
+            },
+            None,
+        );
+        let mut snapshot = load_history(&history_path, &mut JobRegistry::default());
+        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
+            .expect("empty completed history can be persisted");
+        let first_modified = fs::metadata(&history_path)
+            .expect("history exists")
+            .modified()
+            .expect("history timestamp exists");
+        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
+            .expect("unchanged history is a no-op");
+        let second_modified = fs::metadata(&history_path)
+            .expect("history exists")
+            .modified()
+            .expect("history timestamp exists");
+        assert_eq!(first_modified, second_modified);
+        let stored: Vec<HistoryEntry> =
+            serde_json::from_slice(&fs::read(&history_path).expect("history can be read"))
+                .expect("history is valid JSON");
+        assert!(stored.is_empty());
+
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
