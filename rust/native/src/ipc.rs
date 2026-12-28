@@ -535,7 +535,10 @@ fn open_folder(path: &Path) -> std::io::Result<()> {
 
 #[cfg(not(windows))]
 fn open_folder(path: &Path) -> std::io::Result<()> {
-    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
+    std::process::Command::new("xdg-open")
+        .arg(path)
+        .spawn()
+        .map(|_| ())
 }
 
 fn load_history(path: &Path, jobs: &mut JobRegistry) -> Vec<u8> {
