@@ -46,3 +46,22 @@ jobs:
 
       - name: Check Win32 x86 adapter
         run: cargo check -p match-recorder-native --target i686-pc-windows-gnu
+
+      - name: Install Win32 x86 linker
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-mingw-w64-i686 binutils-mingw-w64-i686
+
+      - name: Build Win32 x86 DLL
+        run: cargo build -p match-recorder-native --target i686-pc-windows-gnu --release
+
+      - name: Verify DLL architecture and exports
+        shell: bash
+        run: |
+          set -euo pipefail
+          DLL=target/i686-pc-windows-gnu/release/match_recorder_native.dll
+          test -s "$DLL"
+          file "$DLL" | grep -qiE 'PE32.*Intel 80386'
+          i686-w64-mingw32-objdump -p "$DLL" > /tmp/match-recorder-exports.txt
+          grep -q 'UNI2_AddonInit' /tmp/match-recorder-exports.txt
+          grep -q 'UNI2_AddonShutdown' /tmp/match-recorder-exports.txt

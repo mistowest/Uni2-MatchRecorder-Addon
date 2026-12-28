@@ -125,3 +125,8 @@ pub struct Uni2AddonHost {
     pub set_display_phase_offset_ns: Option<OpaqueHostFn>,
     pub get_round_index: Option<OpaqueHostFn>,
 }
+
+const _: () = {
+    assert!(std::mem::offset_of!(Uni2AddonHost, log) == std::mem::size_of::<usize>() * 4);
+    assert!(std::mem::size_of::<Uni2AddonHost>() == std::mem::size_of::<usize>() * 65);
+};
