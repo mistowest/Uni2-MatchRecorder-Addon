@@ -453,7 +453,7 @@ fn resolve_output_dir(configured: &str) -> PathBuf {
     } else if cfg!(windows) {
         std::env::var_os("USERPROFILE")
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\\Users\\Default"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default"))
     } else {
         std::env::var_os("HOME")
             .map(PathBuf::from)
