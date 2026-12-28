@@ -543,25 +543,7 @@ fn open_folder(path: &Path) -> std::io::Result<()> {
 }
 
 fn load_history(path: &Path, jobs: &mut JobRegistry) -> Vec<u8> {
-    let content = match fs::read(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return serde_json::to_vec(&jobs.history()).unwrap_or_default();
-        }
-        Err(_) => return serde_json::to_vec(&jobs.history()).unwrap_or_default(),
-    };
-
-    if let Ok(entries) = serde_json::from_slice::<Vec<HistoryEntry>>(&content) {
-        for entry in entries {
-            if entry.is_persistable() {
-                jobs.register(entry, None);
-            }
-        }
-        return serde_json::to_vec(&jobs.history()).unwrap_or_default();
-    }
-
-    // Preserve an unreadable legacy file until a valid completed job changes history.
-    content
+    match_recorder_core::history::load_history(path, jobs)
 }
 
 fn persist_history_if_changed(
@@ -569,30 +551,7 @@ fn persist_history_if_changed(
     jobs: &JobRegistry,
     previous: &mut Vec<u8>,
 ) -> std::io::Result<()> {
-    let content = serde_json::to_vec(&jobs.history()).map_err(|error| {
-        std::io::Error::other(format!("history JSON serialization failed: {error}"))
-    })?;
-    if content == *previous {
-        return Ok(());
-    }
-
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "history path has no parent",
-        )
-    })?;
-    fs::create_dir_all(parent)?;
-
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temp, &content)?;
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-
-    *previous = content;
-    Ok(())
+    match_recorder_core::history::persist_history_if_changed(path, jobs, previous).map(|_| ())
 }
 
 fn read_state(path: &Path) -> Option<IpcState> {

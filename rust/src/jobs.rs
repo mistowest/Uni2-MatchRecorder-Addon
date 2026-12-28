@@ -46,8 +46,10 @@ impl JobRegistry {
         let fallback_uid = format!("{}:{:.3}", entry.job, entry.created_epoch);
         let requested = requested_uid
             .filter(|uid| !uid.is_empty())
-            .unwrap_or(&fallback_uid);
-        let uid = self.unique_uid(requested);
+            .map(str::to_owned)
+            .or_else(|| (!entry.uid.is_empty()).then(|| entry.uid.clone()))
+            .unwrap_or(fallback_uid);
+        let uid = self.unique_uid(&requested);
         self.jobs.push(ManagedJob { uid, entry });
         self.jobs.last().expect("job was just inserted")
     }
