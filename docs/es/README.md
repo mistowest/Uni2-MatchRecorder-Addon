@@ -79,7 +79,7 @@ Las carpetas `ipc/` y `work/` las crea el complemento automáticamente en tiempo
 ### Opción B — compilar desde el código fuente
 
 ```bash
-git clone <tu-repo> MatchRecorder
+git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder
 cd MatchRecorder
 make deps       # compila las bibliotecas estáticas FFmpeg/x264 en third_party/dist
 make build      # genera build/MatchRecorderCore.dll
