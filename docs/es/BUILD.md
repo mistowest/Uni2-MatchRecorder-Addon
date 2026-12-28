@@ -77,8 +77,8 @@ Objetivos del Makefile raíz:
 | `make deps` | Descarga (con SHA-256) y compila FFmpeg 7.1.1 + x264 en `third_party/dist` |
 | `make build` (o `make`) | Compila `build/MatchRecorderCore.dll` |
 | `make package` | Compila la DLL y crea `dist/MatchRecorder-<versión>.zip` + `.sha256` |
-| `make release-deps` | Crea `dist/MatchRecorder-<versión>-win32-deps.zip` + `.sha256` (bibliotecas + licencias) |
-| `make release` | Crea todos los assets en `dist/`: zip del complemento, zip de dependencias y los dos tarballs de fuentes |
+| `make release-deps` | Objetivo local heredado: crea ZIP de dependencias + checksum; GitHub Actions no lo usa |
+| `make release` | Objetivo local heredado: crea paquetes del complemento, dependencias y fuentes; GitHub Actions no lo usa |
 | `make test-tools` | Compila los harnesses de prueba en `tests/*.exe` |
 | `make clean` | Elimina `build/`, `dist/`, `tests/*.exe`, `tests/harness_work/`, `tests/capture_work/` |
 | `make distclean` | `clean` + `third_party/dist/`, `third_party/cache/` y `third_party/src/` |
