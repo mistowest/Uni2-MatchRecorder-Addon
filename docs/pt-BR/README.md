@@ -4,7 +4,7 @@
 
 Add-on do **UNI2 Improvement Mod** (UNDER NIGHT IN-BIRTH II Sys:Celes) que grava automaticamente
 partidas **online e offline** (VS Player / VS CPU) e exporta o vídeo (MP4 ou MKV) **pareado com os
-replays `.rep`** em uma pasta por série, capturando **somente o áudio do jogo**.
+replays `.rep`** em uma pasta por série, capturando o áudio do jogo com fallback documentado para loopback do dispositivo no Windows.
 
 Tudo roda dentro do mod: uma DLL nativa 32-bit (Win32 x86) com FFmpeg/libx264 estáticos cuida da
 captura, áudio e encoding, e um add-on Lua fornece a UI, o HUD e os eventos das partidas. Funciona
@@ -27,10 +27,9 @@ no Linux via Proton/Wine e no Windows.
   `veryfast`) e **Alto** (resolução nativa, `veryfast`), com 30 ou 60 fps.
 - Vídeo **MP4** (faststart) ou **MKV**; modo **Cópia rápida** (remux) ou **Reencodar** (libx264,
   CRF 14–32).
-- **Áudio somente do jogo**:
+- **Captura de áudio do jogo**:
   - Wine/Proton: hook no `mmdevapi.dll` do Wine captura o mix do DirectSound do jogo.
-  - Windows: WASAPI **process loopback** (somente o processo do jogo), com fallback para loopback do
-    dispositivo.
+  - Windows: WASAPI **process loopback** captura o processo do jogo; se indisponível, o add-on usa o loopback do dispositivo padrão, que pode incluir áudio da área de trabalho e gera uma observação no histórico.
 - Captura in-game do backbuffer D3D9 com pool de superfícies de leitura e redução na GPU
   (`StretchRect`); o render thread só lê o quadro pronto (sem `LockRect`/`memcpy`) e o encode roda com
   1 thread em prioridade abaixo do normal (`below normal`).
