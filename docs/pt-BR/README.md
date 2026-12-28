@@ -39,7 +39,7 @@ no Linux via Proton/Wine e no Windows.
 - Finalização em segundo plano sem travar o jogo; arquivos temporários `.part` + rename atômico.
 - Histórico das últimas 40 gravações, recuperação de gravações interrompidas e de replays `MR-` não
   pareados.
-- UI no **F1** (abas Gravação, Ajustes e Histórico) no visual do Rank Wars + **ícone REC** fixo
+- UI no **F1** com abas **Gravação** e **Ajustes**, no visual do Rank Wars; as gravações recentes aparecem dentro da aba Gravação, junto do **ícone REC** fixo
   centralizado acima do GRD durante a partida, com opção de mostrar/ocultar.
 - **Idiomas**: o padrão é **inglês**; **Português (Brasil)** e **Español** podem ser selecionados em
   F1 → Ajustes → Idioma. A escolha fica salva em `ModSettings.ini` (`Language`) e vale para a UI/HUD do
@@ -116,7 +116,7 @@ use o gerenciador de mods. Instruções de compilação, testes e release estão
 | Pasta de saída | `~/Videos/UNI2-Recordings` | No Windows: `%USERPROFILE%\Videos\UNI2-Recordings`. Aceita caminho personalizado, `~/...` e caminho Unix no Wine |
 | Idioma | English | **English**, **Português (Brasil)** ou **Español** — vale para a UI/HUD do add-on e para as mensagens nativas |
 
-As configurações ficam em `Config/Mod.ini` / `ModSettings.ini` do mod, seção `[MatchRecorder]`
+As configurações ficam em `ModSettings.ini` do mod, seção `[MatchRecorder]`
 (`Enabled`, `Hud`, `Quality`, `Fps`, `Format`, `Encode`, `Crf`, `OutputDir`, `Language`).
 
 ### Saída
