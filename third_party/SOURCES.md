@@ -35,16 +35,18 @@ object to `libavcodec.a` with `ar` before installing. No FFmpeg source file is p
 
 ## Corresponding source for binary releases
 
-Every release that publishes `MatchRecorder-<version>.zip` (which contains the DLL) or
-`MatchRecorder-<version>-win32-deps.zip` (prebuilt static libraries) must also publish the two
-pinned source archives above. The release assets produced by `make release` in `dist/` are:
+## GitHub Release contents and corresponding source
+
+The automated GitHub Release publishes exactly two files:
 
 | Asset | Contents |
 |---|---|
-| `MatchRecorder-<version>.zip` + `.sha256` | Lua add-on, logo, manifest and `MatchRecorderCore.dll` |
-| `MatchRecorder-<version>-win32-deps.zip` + `.sha256` | `third_party/dist/{include,lib}` (six libraries), `third_party/licenses/`, `third_party/README.md`, `third_party/SOURCES.md` |
-| `ffmpeg-7.1.1.tar.xz` | Complete corresponding FFmpeg source |
-| `x264-c24e06c2e184345ceb33eb20a15d1024d9fd3497.tar.gz` | Complete corresponding x264 source |
+| `MatchRecorder-<version>.zip` | Lua add-on, logo, manifest and `MatchRecorderCore.dll` (with FFmpeg/x264 statically linked) |
+| `MatchRecorder-<version>.zip.sha256` | SHA-256 checksum for the add-on package |
 
-Keep these assets available for as long as the binaries are distributed. The build scripts are the
-root `Makefile` and this manifest; the license texts are in `third_party/licenses/`.
+No standalone FFmpeg executable, static-library bundle, FFmpeg source archive or x264 source
+archive is attached to the release. This does not remove the source-code obligations that apply to
+the distributed DLL. The corresponding upstream source archives are identified by the exact URLs and
+checksums in the table above; the build recipe is in the root `Makefile`. Keep the source versions,
+checksums, build configuration and license texts available for as long as the binary is distributed.
+License texts are in `third_party/licenses/`.
