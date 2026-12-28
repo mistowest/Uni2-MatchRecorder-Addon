@@ -29,6 +29,9 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      - name: Install Win32 x86 target
+        run: rustup target add i686-pc-windows-gnu
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
@@ -40,3 +43,6 @@ jobs:
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check Win32 x86 adapter
+        run: cargo check -p match-recorder-native --target i686-pc-windows-gnu
