@@ -132,10 +132,15 @@ fn run(addon_dir: PathBuf) {
                 if state.cmd.seq > 0 && state.cmd.seq > last_command_seq {
                     last_command_seq = state.cmd.seq;
                     host.cmd_seq = state.cmd.seq;
+                    let (ok, message) = handle_command(
+                        &state.cmd.name,
+                        &state.cmd.arg,
+                        &settings.output_dir,
+                    );
                     host.cmd_result = Some(CommandResult {
                         seq: state.cmd.seq,
-                        ok: false,
-                        message: NOT_READY_MESSAGE.into(),
+                        ok,
+                        message,
                         at: unix_epoch_seconds(),
                     });
                 }
@@ -421,6 +426,118 @@ fn project_jobs(jobs: &JobRegistry) -> Vec<JobSummary> {
         .collect()
 }
 
+fn handle_command(name: &str, _arg: &str, output_dir: &str) -> (bool, String) {
+    match name {
+        "open_folder" => {
+            let path = resolve_output_dir(output_dir);
+            match open_output_folder(&path) {
+                Ok(()) => (true, format!("Opened output folder: {}", path.display())),
+                Err(error) => (false, format!("Could not open output folder: {error}")),
+            }
+        }
+        "test" => (false, NOT_READY_MESSAGE.into()),
+        "" => (false, "Command name is empty".into()),
+        other => (false, format!("Unknown command: {other}")),
+    }
+}
+
+fn resolve_output_dir(configured: &str) -> PathBuf {
+    let configured = configured.trim();
+    let wine = cfg!(windows) && std::env::var_os("WINEPREFIX").is_some();
+    let home = if wine {
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("LOGNAME"))
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "user".into());
+        PathBuf::from(format!("Z:\\home\\{user}"))
+    } else if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\\Users\\Default"))
+    } else {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/"))
+    };
+
+    if configured.is_empty() {
+        return home.join("Videos").join("UNI2-Recordings");
+    }
+    if configured == "~" {
+        return home;
+    }
+    if let Some(relative) = configured.strip_prefix("~/") {
+        return home.join(relative);
+    }
+
+    if wine {
+        if configured.starts_with('/') {
+            return PathBuf::from(format!("Z:{}", configured.replace('/', "\\")));
+        }
+        if configured.starts_with("Z:") || configured.starts_with("\\\\") {
+            return PathBuf::from(configured.replace('/', "\\"));
+        }
+        return home.join(configured);
+    }
+
+    let path = PathBuf::from(configured);
+    if path.is_absolute() {
+        path
+    } else {
+        home.join(path)
+    }
+}
+
+fn open_output_folder(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path).map_err(|error| format!("create directory: {error}"))?;
+    open_folder(path).map_err(|error| format!("launch file manager: {error}"))
+}
+
+#[cfg(windows)]
+fn open_folder(path: &Path) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteW(
+            window: *mut c_void,
+            operation: *const u16,
+            file: *const u16,
+            parameters: *const u16,
+            directory: *const u16,
+            show_command: i32,
+        ) -> *mut c_void;
+    }
+
+    let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let result = unsafe {
+        ShellExecuteW(
+            ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            ptr::null(),
+            ptr::null(),
+            1,
+        )
+    };
+    if (result as isize) <= 32 {
+        Err(std::io::Error::other(format!(
+            "ShellExecuteW returned {}",
+            result as isize
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn open_folder(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("xdg-open").arg(path).spawn().map(|_| ())
+}
+
 fn load_history(path: &Path, jobs: &mut JobRegistry) -> Vec<u8> {
     let content = match fs::read(path) {
         Ok(content) => content,
@@ -532,6 +649,30 @@ mod tests {
             clock: 0.0,
             time: 0,
             payload: EventPayload::default(),
+        }
+    }
+
+    #[test]
+    fn test_capture_command_stays_unavailable_until_media_backend_exists() {
+        let (ok, message) = handle_command("test", "", "/tmp/recordings");
+        assert!(!ok);
+        assert_eq!(message, NOT_READY_MESSAGE);
+    }
+
+    #[test]
+    fn unknown_commands_return_an_explicit_failure() {
+        let (ok, message) = handle_command("delete_everything", "", "");
+        assert!(!ok);
+        assert_eq!(message, "Unknown command: delete_everything");
+    }
+
+    #[test]
+    fn configured_absolute_output_directory_is_preserved() {
+        if !cfg!(windows) {
+            assert_eq!(
+                resolve_output_dir("/tmp/uni2-recordings"),
+                PathBuf::from("/tmp/uni2-recordings")
+            );
         }
     }
 
