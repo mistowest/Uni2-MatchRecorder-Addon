@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use match_recorder_core::{
     history::HistoryEntry,
-    protocol::{IPC_PROTOCOL_VERSION, RecorderSettings},
+    protocol::{RecorderSettings, IPC_PROTOCOL_VERSION},
     ApplyOutcome, CommandResult, HostState, IpcEvent, IpcState, JobRegistry, JobSummary,
     RecorderSession, ReplaySummary,
 };
