@@ -73,6 +73,9 @@ jobs:
           "$HOME/nasm/bin/nasm" -v
           echo "NASM=$HOME/nasm/bin/nasm" >> "$GITHUB_ENV"
 
+      - name: Build pinned FFmpeg and x264 dependencies
+        run: make deps JOBS=2
+
       - name: Build complete release asset set
         run: make release JOBS=2
 
