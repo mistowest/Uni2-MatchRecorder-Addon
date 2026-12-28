@@ -325,9 +325,9 @@ mod tests {
         state
             .events
             .insert("1".into(), event(1, IpcEventKind::Prepare, "series"));
-        state
-            .events
-            .insert("2".into(), event(2, IpcEventKind::Ended, "series"));
+        let mut ended = event(2, IpcEventKind::Ended, "series");
+        ended.payload.match_index = Some(1);
+        state.events.insert("2".into(), ended);
 
         let mut session = RecorderSession::default();
         process_pending_events(&state, &mut session, 10_000)
