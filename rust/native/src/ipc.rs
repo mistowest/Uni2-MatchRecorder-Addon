@@ -570,30 +570,32 @@ mod tests {
         let mut jobs = JobRegistry::default();
         jobs.register(
             HistoryEntry {
-                job: "active-series".into(),
-                status: "recording".into(),
+                job: "finished-series".into(),
+                status: "ok".into(),
+                created_epoch: 100.0,
                 ..HistoryEntry::default()
             },
             None,
         );
-        let mut snapshot = load_history(&history_path, &mut JobRegistry::default());
+        let mut snapshot = Vec::new();
         persist_history_if_changed(&history_path, &jobs, &mut snapshot)
-            .expect("empty completed history can be persisted");
-        let first_modified = fs::metadata(&history_path)
-            .expect("history exists")
-            .modified()
-            .expect("history timestamp exists");
+            .expect("completed history is initially written");
+        let original = fs::read(&history_path).expect("history can be read");
+
+        jobs.register(
+            HistoryEntry {
+                job: "active-series".into(),
+                status: "recording".into(),
+                created_epoch: 101.0,
+                ..HistoryEntry::default()
+            },
+            None,
+        );
         persist_history_if_changed(&history_path, &jobs, &mut snapshot)
-            .expect("unchanged history is a no-op");
-        let second_modified = fs::metadata(&history_path)
-            .expect("history exists")
-            .modified()
-            .expect("history timestamp exists");
-        assert_eq!(first_modified, second_modified);
-        let stored: Vec<HistoryEntry> =
-            serde_json::from_slice(&fs::read(&history_path).expect("history can be read"))
-                .expect("history is valid JSON");
-        assert!(stored.is_empty());
+            .expect("active jobs do not change persistent history");
+        let unchanged = fs::read(&history_path).expect("history remains readable");
+        assert_eq!(unchanged, original);
+        assert_eq!(snapshot, original);
 
         let _ = fs::remove_dir_all(dir);
     }
