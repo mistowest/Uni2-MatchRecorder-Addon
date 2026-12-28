@@ -2,7 +2,7 @@
 
 Add-on for **UNI2 Improvement Mod** (UNDER NIGHT IN-BIRTH II Sys:Celes) that automatically
 records **online and offline** matches (VS Player / VS CPU) and exports the video (MP4 or MKV)
-**paired with the `.rep` replays** in one folder per series, capturing **game audio only**.
+**paired with the `.rep` replays** in one folder per series, capturing game audio (with a documented Windows device-loopback fallback).
 
 Everything runs inside the mod: a 32-bit native DLL (Win32 x86) with static FFmpeg/libx264 handles
 capture, audio and encoding, and a Lua add-on provides the UI, HUD and match events. Works on Linux
@@ -39,9 +39,9 @@ Example match recorded with Match Recorder — **Misto-West (KAG)** vs **-Twiste
   (`equilibrado`: 720p, `veryfast`) and **High** (`alto`: native resolution, `veryfast`), with
   30 or 60 fps — to keep things consistent without lag or heavy CPU load.
 - Video **MP4** (faststart) or **MKV**; **Quick copy** (remux) or **Re-encode** (libx264, CRF 14–32).
-- **Game audio only**:
+- **Game audio capture**:
   - Wine/Proton: hook on Wine's `mmdevapi.dll` captures the game's DirectSound mix.
-  - Windows: WASAPI **process loopback** (game process only), with fallback to device loopback.
+  - Windows: WASAPI **process loopback** captures the game process; if unavailable, the add-on falls back to default-device loopback, which may include desktop audio and is noted in the recording history.
 - In-game D3D9 backbuffer capture with a staging surface pool and GPU downscale (`StretchRect`); the
   render thread only reads the ready frame (no `LockRect`/`memcpy`) and encoding runs on 1 thread at
   below-normal priority.
