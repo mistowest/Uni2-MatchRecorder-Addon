@@ -4,9 +4,9 @@
 muxing (libavformat, libavcodec, libswresample, libswscale, libavutil and libx264). There is no
 runtime dependency on `ffmpeg.exe` or the `ffmpeg` CLI: encoding runs inside the game process.
 
-The compiled libraries are not tracked in git. They are generated into `third_party/dist/` by
-`make deps` from the pinned upstream archives, or restored from the prebuilt
-`MatchRecorder-<version>-win32-deps.zip` release asset.
+The compiled libraries are not tracked in git. They are generated locally into `third_party/dist/`
+by `make deps` from the pinned upstream source archives. GitHub Releases publish only the add-on ZIP;
+there is no separate prebuilt FFmpeg/x264 dependency bundle.
 
 ## Folder layout
 
@@ -36,13 +36,11 @@ Relevant Makefile variables: `TC` (llvm-mingw `bin/`), `NASM`, `JOBS` (parallel 
 `third_party/cache`) and `DEPS_PREFIX` (configure prefix embedded in the libraries, default
 `/opt/uni2-mr`).
 
-### Using the prebuilt release asset
+### Preparing dependencies locally
 
-Download `MatchRecorder-<version>-win32-deps.zip` from the GitHub release and extract it at the
-repository root. It populates `third_party/dist/{include,lib}` and includes `licenses/`,
-`SOURCES.md` and this README. `make build` and `make package` can then run without rebuilding the
-libraries. `make release-deps` creates that zip from a local `make deps` build, and `make release`
-also copies the two source tarballs to `dist/`.
+There is no prebuilt dependency asset in GitHub Releases. Run `make deps` on the build machine to
+populate `third_party/dist/{include,lib}` before `make build` or `make package`. The pinned upstream
+source archives are downloaded into `third_party/cache/` and verified by SHA-256.
 
 `make distclean` removes `third_party/dist`, `third_party/cache` and `third_party/src`.
 
@@ -86,6 +84,7 @@ Exact URLs, checksums and the release compliance checklist are in [SOURCES.md](S
 
 FFmpeg is configured with `--enable-gpl` and `--enable-libx264`; x264 is GPLv2+. The resulting
 static libraries and the DLL are distributed under the GPL (project license: GPL-3.0, see
-[../LICENSE](../LICENSE)). License texts are in `licenses/`. Whenever the DLL or the prebuilt
-libraries are redistributed, publish the corresponding source archives listed in
-[SOURCES.md](SOURCES.md) together with the binaries (`make release` prepares the complete asset set).
+[../LICENSE](../LICENSE)). License texts are in `licenses/`. When redistributing the DLL, make the corresponding FFmpeg and x264 source code and build
+information available as required by the applicable GPL terms. The pinned source URLs, checksums,
+versions and build recipe are documented in [SOURCES.md](SOURCES.md). The GitHub Release itself
+contains only the add-on ZIP and its checksum; it does not attach separate FFmpeg/x264 archives.
