@@ -23,10 +23,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Reproducible third-party build: `make deps` downloads the pinned FFmpeg 7.1.1 and x264 sources
   (SHA-256 verified), builds minimal static Win32 x86 libraries (`libavformat`, `libavcodec`,
   `libswresample`, `libswscale`, `libavutil`, `libx264`) and installs them into `third_party/dist`.
-  The compiled `.a` files are no longer tracked in git; prebuilt libraries are published as the
-  `MatchRecorder-<version>-win32-deps.zip` release asset.
-- `make release` produces the full release asset set in `dist/`: add-on zip, dependency zip,
-  checksums and the two corresponding GPL source tarballs (see `third_party/SOURCES.md`).
+  The compiled `.a` files are no longer tracked in git; they are built locally by `make deps` and
+  are not published as a separate GitHub Release asset.
+- The legacy local `make release` target can assemble dependency/source bundles in `dist/`; the
+  automated GitHub Actions release workflow uses `make package` and publishes only the add-on ZIP
+  and its `.sha256` checksum. Source-code obligations are documented in `third_party/SOURCES.md`.
 - `tests/dll_harness.cpp`: optional `MR_HARNESS_LANG` environment variable to exercise the native
   localization (e.g. `MR_HARNESS_LANG=pt-BR`).
 
