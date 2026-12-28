@@ -60,6 +60,12 @@ impl JobRegistry {
         self.jobs.iter_mut().find(|job| job.uid == uid)
     }
 
+    pub fn find_by_job_kind_mut(&mut self, job: &str, kind: &str) -> Option<&mut ManagedJob> {
+        self.jobs
+            .iter_mut()
+            .find(|managed| managed.entry.job == job && managed.entry.kind == kind)
+    }
+
     /// Retains the legacy controller's first matching job/kind behavior.
     pub fn find_by_job_kind(&self, job: &str, kind: &str) -> Option<&ManagedJob> {
         self.jobs
