@@ -534,7 +534,16 @@ mod tests {
             .insert("3".into(), event(3, IpcEventKind::Started, "series"));
 
         let mut session = RecorderSession::default();
-        process_pending_events(&state, &mut session, 1_000).expect("events should be observed");
+        let mut jobs = JobRegistry::default();
+        process_pending_events(
+            &state,
+            &mut session,
+            &mut jobs,
+            &RecorderSettings::default(),
+            1_000,
+        )
+        .expect("events should be observed");
+        assert_eq!(jobs.latest(1)[0].job, "series");
 
         assert_eq!(session.last_event_id, 10);
         assert_eq!(session.active_job, None);
@@ -548,7 +557,15 @@ mod tests {
             .insert("1".into(), event(1, IpcEventKind::Prepare, ""));
 
         let mut session = RecorderSession::default();
-        assert!(process_pending_events(&state, &mut session, 1_000).is_err());
+        let mut jobs = JobRegistry::default();
+        assert!(process_pending_events(
+            &state,
+            &mut session,
+            &mut jobs,
+            &RecorderSettings::default(),
+            1_000,
+        )
+        .is_err());
         assert_eq!(session.last_event_id, 0);
         assert_eq!(session.active_job, None);
     }
@@ -564,8 +581,16 @@ mod tests {
         state.events.insert("2".into(), ended);
 
         let mut session = RecorderSession::default();
-        process_pending_events(&state, &mut session, 10_000)
-            .expect("ended events are observed after the normal age window");
+        let mut jobs = JobRegistry::default();
+        process_pending_events(
+            &state,
+            &mut session,
+            &mut jobs,
+            &RecorderSettings::default(),
+            10_000,
+        )
+        .expect("ended events are observed after the normal age window");
+        assert_eq!(jobs.latest(1)[0].entry.matches, 1);
 
         assert_eq!(session.last_event_id, 2);
         assert_eq!(session.matches_ended, 1);
