@@ -12,7 +12,12 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
-use match_recorder_core::{CommandResult, HostState, IpcEvent, IpcState, RecorderSession};
+use match_recorder_core::{
+    ApplyOutcome, CommandResult, HostState, IpcEvent, IpcState, JobRegistry, JobSummary,
+    RecorderSession, ReplaySummary,
+};
+use match_recorder_core::history::HistoryEntry;
+use match_recorder_core::protocol::RecorderSettings;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -84,6 +89,7 @@ fn run(addon_dir: PathBuf) {
     let mut last_session = String::new();
     let mut last_command_seq = 0_u64;
     let mut session = RecorderSession::default();
+    let mut jobs = JobRegistry::default();
     let mut host = HostState::default();
 
     while RUNNING.load(Ordering::Acquire) {
@@ -100,11 +106,13 @@ fn run(addon_dir: PathBuf) {
 
                 host.lua_session.clone_from(&state.session);
                 host.output_dir.clone_from(&state.settings.output_dir);
+                let mut settings = state.settings.clone();
+                settings.normalize();
                 host.host_config.encoder = "Rust media pipeline not yet available".into();
                 host.last_error.clear();
 
                 if let Err(error) =
-                    process_pending_events(&state, &mut session, unix_epoch_seconds())
+                    process_pending_events(&state, &mut session, &mut jobs, &settings, unix_epoch_seconds())
                 {
                     host.last_error = format!("failed to observe Lua event: {error}");
                 }
@@ -113,6 +121,7 @@ fn run(addon_dir: PathBuf) {
                 host.active_matches = session.matches_started.max(session.matches_ended);
                 host.active_offline = session.offline;
                 host.active_reps = 0;
+                host.jobs = project_jobs(&jobs);
 
                 if state.cmd.seq > 0 && state.cmd.seq > last_command_seq {
                     last_command_seq = state.cmd.seq;
@@ -156,6 +165,8 @@ fn run(addon_dir: PathBuf) {
 fn process_pending_events(
     state: &IpcState,
     session: &mut RecorderSession,
+    jobs: &mut JobRegistry,
+    settings: &RecorderSettings,
     now_epoch: u64,
 ) -> Result<(), String> {
     // Lua stores events in a string-keyed object; sort numerically rather than
@@ -172,13 +183,236 @@ fn process_pending_events(
         // The event is intentionally not acknowledged: it may require media
         // capture, replay copying or finalization that this milestone lacks.
         let mut candidate = session.clone();
-        candidate
+        let outcome = candidate
             .apply(event, now_epoch)
             .map_err(|error| format!("event {}: {error}", event.id))?;
+        apply_job_outcome(jobs, event, &outcome, settings, now_epoch);
         *session = candidate;
     }
 
     Ok(())
+}
+
+fn apply_job_outcome(
+    jobs: &mut JobRegistry,
+    event: &IpcEvent,
+    outcome: &ApplyOutcome,
+    settings: &RecorderSettings,
+    now_epoch: u64,
+) {
+    let created_epoch = if event.time > 0 {
+        event.time as f64
+    } else {
+        now_epoch as f64
+    };
+
+    match outcome {
+        ApplyOutcome::Prepared => {
+            if jobs.find_by_job_kind(&event.job, "match").is_none() {
+                jobs.create(&event.job, "match", settings, created_epoch);
+            }
+        }
+        ApplyOutcome::Replaced {
+            previous_job,
+            new_job,
+        } => {
+            if let Some(previous) = jobs.find_by_job_kind_mut(previous_job, "match") {
+                previous.entry.status = "observed".into();
+                previous.entry.finished_epoch = now_epoch as f64;
+                previous.entry.note =
+                    "Session replaced before media finalization was available.".into();
+            }
+            if jobs.find_by_job_kind(new_job, "match").is_none() {
+                jobs.create(new_job, "match", settings, created_epoch);
+            }
+        }
+        ApplyOutcome::MatchStarted { match_index } => {
+            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
+            managed.entry.matches = managed.entry.matches.max(*match_index as i32);
+            managed.entry.offline = event.payload.offline;
+            if let Some(names) = &event.payload.chara_name {
+                managed.entry.chara_name = names
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect();
+            }
+        }
+        ApplyOutcome::MatchEnded { match_index } => {
+            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
+            managed.entry.matches = managed.entry.matches.max(*match_index as i32);
+            managed.entry.offline = event.payload.offline;
+            if let Some(ending) = &event.payload.ending {
+                managed.entry.ending.clone_from(ending);
+            }
+            if let Some(winner) = event.payload.winner {
+                managed.entry.winner = winner;
+            }
+            if let Some(names) = &event.payload.chara_name {
+                managed.entry.chara_name = names
+                    .iter()
+                    .cloned()
+                    .map(serde_json::Value::String)
+                    .collect();
+            }
+            if let Some(rep_name) = &event.payload.rep_name {
+                managed.entry.rep_name.clone_from(rep_name);
+                managed.entry.rep = rep_name.clone();
+                managed.entry.rep_bytes = event.payload.rep_bytes.unwrap_or(0) as i64;
+                managed.entry.rep_count += 1;
+                managed.entry.reps.push(serde_json::json!({
+                    "rep_name": rep_name,
+                    "match_index": match_index,
+                    "offline": event.payload.offline,
+                    "saved_epoch": now_epoch,
+                    "report": {}
+                }));
+            }
+        }
+        ApplyOutcome::ReplayOnly => {
+            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
+            managed.entry.status = "replay_only".into();
+            managed.entry.finished_epoch = now_epoch as f64;
+            if let Some(rep_name) = &event.payload.rep_name {
+                managed.entry.rep_name.clone_from(rep_name);
+                managed.entry.rep = rep_name.clone();
+                managed.entry.rep_bytes = event.payload.rep_bytes.unwrap_or(0) as i64;
+                managed.entry.rep_count += 1;
+                managed.entry.reps.push(serde_json::json!({
+                    "rep_name": rep_name,
+                    "match_index": event.payload.match_index.unwrap_or(0),
+                    "offline": event.payload.offline,
+                    "saved_epoch": now_epoch,
+                    "report": {}
+                }));
+            }
+        }
+        ApplyOutcome::Finalize { job, reason } => {
+            if let Some(managed) = jobs.find_by_job_kind_mut(job, "match") {
+                managed.entry.status = "observed".into();
+                managed.entry.finished_epoch = now_epoch as f64;
+                if let Some(reason) = reason {
+                    managed.entry.note.clone_from(reason);
+                }
+                managed.entry.note.push_str(
+                    " Media capture/finalization is not implemented in the Rust host yet.",
+                );
+            }
+        }
+        ApplyOutcome::Aborted { job } => {
+            if let Some(managed) = jobs.find_by_job_kind_mut(job, "match") {
+                managed.entry.status = "aborted".into();
+                managed.entry.finished_epoch = now_epoch as f64;
+            }
+        }
+        ApplyOutcome::IgnoredDuplicate
+        | ApplyOutcome::IgnoredStale
+        | ApplyOutcome::IgnoredUnrelatedJob
+        | ApplyOutcome::Noop => {}
+    }
+}
+
+fn ensure_match_job<'a>(
+    jobs: &'a mut JobRegistry,
+    job: &str,
+    settings: &RecorderSettings,
+    created_epoch: f64,
+) -> &'a mut match_recorder_core::ManagedJob {
+    if jobs.find_by_job_kind(job, "match").is_none() {
+        jobs.create(job, "match", settings, created_epoch);
+    }
+    jobs.find_by_job_kind_mut(job, "match")
+        .expect("job was just created or already existed")
+}
+
+fn project_jobs(jobs: &JobRegistry) -> Vec<JobSummary> {
+    jobs.latest(12)
+        .iter()
+        .map(|managed| {
+            let entry: &HistoryEntry = &managed.entry;
+            JobSummary {
+                job: entry.job.clone(),
+                kind: entry.kind.clone(),
+                status: entry.status.clone(),
+                title: entry.title.clone(),
+                video: (!entry.video.is_empty()).then(|| entry.video.clone()),
+                rep: (!entry.rep.is_empty()).then(|| entry.rep.clone()),
+                folder: entry.folder.clone(),
+                duration: entry.duration,
+                size: entry.size.max(0) as u64,
+                format: entry.format.clone(),
+                encode: entry.encode.clone(),
+                crf: entry.crf.clamp(0, u8::MAX as i32) as u8,
+                created_epoch: entry.created_epoch.max(0.0) as u64,
+                finished_epoch: entry.finished_epoch.max(0.0) as u64,
+                ending: entry.ending.clone(),
+                winner: entry.winner,
+                chara_name: entry
+                    .chara_name
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                error: entry.error.clone(),
+                note: entry.note.clone(),
+                rep_name: entry.rep_name.clone(),
+                rep_bytes: entry.rep_bytes.max(0) as u64,
+                offline: entry.offline,
+                matches: entry.matches.max(0) as u32,
+                rep_count: entry.rep_count.max(0) as u32,
+                reps: entry
+                    .reps
+                    .iter()
+                    .map(|replay| ReplaySummary {
+                        name: replay
+                            .get("rep_name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        path: replay
+                            .get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        rep_name: replay
+                            .get("rep_name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        match_index: replay
+                            .get("match_index")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default() as u32,
+                        ending: replay
+                            .get("ending")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        winner: replay
+                            .get("winner")
+                            .and_then(serde_json::Value::as_i64)
+                            .unwrap_or(-1) as i32,
+                        chara_name: replay
+                            .get("chara_name")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        rep_bytes: replay
+                            .get("rep_bytes")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or_default(),
+                        offline: replay
+                            .get("offline")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                    .collect(),
+                profile: entry.profile.clone(),
+                out_width: entry.out_width.max(0) as u32,
+                out_height: entry.out_height.max(0) as u32,
+            }
+        })
+        .collect()
 }
 
 fn read_state(path: &Path) -> Option<IpcState> {
