@@ -3,7 +3,6 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
-use serde_json::Value;
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
 
@@ -25,9 +24,9 @@ pub struct IpcState {
     pub training: bool,
     pub phase: String,
     pub job: String,
-    pub active: Value,
+    pub active: ActiveSession,
     pub events: BTreeMap<String, IpcEvent>,
-    pub cmd: Value,
+    pub cmd: IpcCommand,
     pub settings: RecorderSettings,
 }
 
@@ -49,12 +48,33 @@ impl Default for IpcState {
             training: false,
             phase: "idle".into(),
             job: String::new(),
-            active: Value::Null,
+            active: ActiveSession::default(),
             events: BTreeMap::new(),
-            cmd: Value::Object(Default::default()),
+            cmd: IpcCommand::default(),
             settings: RecorderSettings::default(),
         }
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActiveSession {
+    pub job: String,
+    pub phase: String,
+    pub offline: bool,
+    pub match_index: u32,
+    pub match_active: bool,
+    pub started_clock: f64,
+    pub ended_clock: f64,
+    pub rep_name: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpcCommand {
+    pub seq: u64,
+    pub name: String,
+    pub arg: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -168,6 +188,16 @@ mod tests {
             "epoch":1700000000,
             "phase":"recording",
             "job":"20261228-120000",
+            "active":{
+                "job":"20261228-120000",
+                "phase":"recording",
+                "offline":true,
+                "match_index":2,
+                "match_active":true,
+                "started_clock":12.5,
+                "ended_clock":0,
+                "rep_name":""
+            },
             "events":{"7":{
                 "id":7,
                 "type":"ended",
@@ -182,11 +212,13 @@ mod tests {
                     "rep_name":"match.rep"
                 }
             }},
+            "cmd":{},
             "settings":{"enabled":true,"format":"mkv","fps":30}
         }"#;
 
         let state: IpcState = serde_json::from_str(json).expect("valid IPC v1 state");
         assert_eq!(state.proto, IPC_PROTOCOL_VERSION);
+        assert_eq!(state.active.match_index, 2);
         assert_eq!(state.events["7"].kind, IpcEventKind::Ended);
         assert_eq!(state.events["7"].payload.match_index, Some(2));
         assert_eq!(state.events["7"].payload.chara.as_ref().unwrap(), &[3, 8]);
