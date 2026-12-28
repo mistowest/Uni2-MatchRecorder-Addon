@@ -6,7 +6,7 @@ C++ (Win32) test tools used during development. Sources live here; binaries (`*.
 Build all test tools from the repository root:
 
 ```bash
-make deps         # builds static FFmpeg/x264 into third_party/dist (or extract win32-deps.zip)
+make deps         # downloads, verifies and builds static FFmpeg/x264 into third_party/dist
 make build        # build/MatchRecorderCore.dll
 make test-tools   # tests/dll_harness.exe, capture_harness.exe, audio_probe.exe, encode_test.exe
 ```
