@@ -287,6 +287,58 @@ pub(crate) fn temp_path(path: &Path, tag: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(name)
 }
 
+/// Parse settings with the legacy parser's per-field fallback to the previous
+/// settings. Missing fields keep `fallback`; invalid enum/value choices use the
+/// controller's normalized defaults where C++ does.
+pub fn parse_settings_value(raw: &Value, fallback: &RecorderSettings) -> RecorderSettings {
+    let Some(object) = raw.as_object() else {
+        return fallback.clone();
+    };
+    let string_field = |key: &str, current: &str| -> String {
+        object
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| current.to_owned())
+    };
+    let bool_field = |key: &str, current: bool| -> bool {
+        object.get(key).and_then(Value::as_bool).unwrap_or(current)
+    };
+    let number_field = |key: &str, current: f64| -> f64 {
+        object
+            .get(key)
+            .and_then(|value| match value {
+                Value::Number(number) => number.as_f64(),
+                Value::String(text) => text.trim().parse::<f64>().ok(),
+                _ => None,
+            })
+            .unwrap_or(current)
+    };
+
+    let mut result = fallback.clone();
+    result.enabled = bool_field("enabled", fallback.enabled);
+    let format = string_field("format", &fallback.format);
+    result.format = if format == "mkv" { "mkv" } else { "mp4" }.into();
+    let encode = string_field("encode", &fallback.encode);
+    result.encode = if encode == "encode" { "encode" } else { "copy" }.into();
+    let crf = number_field("crf", f64::from(fallback.crf));
+    result.crf = crf.round().clamp(14.0, 32.0) as u8;
+    let tail = number_field("tail_sec", f64::from(fallback.tail_sec));
+    result.tail_sec = tail.round().clamp(0.0, 30.0) as u8;
+    result.output_dir = string_field("output_dir", &fallback.output_dir);
+    result.hud = bool_field("hud", fallback.hud);
+    let quality = string_field("quality", &fallback.quality);
+    result.quality = match quality.as_str() {
+        "leve" | "equilibrado" | "alto" => quality,
+        _ => "leve".into(),
+    };
+    let fps = number_field("fps", f64::from(fallback.fps));
+    result.fps = if fps.round() as i32 == 30 { 30 } else { 60 };
+    let language = string_field("language", &fallback.language);
+    result.language = normalize_language(&language).into();
+    result
+}
+
 /// Return completed entries newest-first, capped at the legacy limit.
 pub fn bounded_history(mut entries: Vec<HistoryEntry>) -> Vec<HistoryEntry> {
     entries.retain(HistoryEntry::is_persistable);
@@ -319,6 +371,40 @@ mod tests {
         assert_eq!(settings.quality, "leve");
         assert_eq!(settings.fps, 60);
         assert_eq!(settings.language, "pt-BR");
+    }
+
+    #[test]
+    fn raw_settings_parser_keeps_fallback_fields_and_clamps_like_cpp() {
+        let fallback = RecorderSettings {
+            enabled: false,
+            format: "mkv".into(),
+            encode: "encode".into(),
+            crf: 22,
+            tail_sec: 4,
+            output_dir: "/previous".into(),
+            hud: false,
+            quality: "alto".into(),
+            fps: 30,
+            language: "pt-BR".into(),
+        };
+        let parsed = parse_settings_value(
+            &serde_json::json!({"crf": 99, "tail_sec": -5, "quality": "invalid", "format": "avi"}),
+            &fallback,
+        );
+        assert!(!parsed.enabled);
+        assert_eq!(parsed.crf, 32);
+        assert_eq!(parsed.tail_sec, 0);
+        assert_eq!(parsed.quality, "leve");
+        assert_eq!(parsed.format, "mp4");
+        assert_eq!(parsed.encode, "encode");
+        assert_eq!(parsed.output_dir, "/previous");
+        assert_eq!(parsed.fps, 30);
+        assert_eq!(parsed.language, "pt-BR");
+        // Missing/non-object raw keeps the whole fallback unchanged.
+        assert_eq!(
+            parse_settings_value(&serde_json::json!(null), &fallback),
+            fallback
+        );
     }
 
     #[test]
