@@ -1,8 +1,8 @@
 //! WASAPI process/device loopback and Wine mmdevapi hook audio capture.
 //!
-//! Mirrors native/src/audio_capture.cpp. The Wine path hooks the shared-mode
-//! IAudioRenderClient vtable to mirror the game's rendered output; native
-//! Windows uses ActivateAudioInterfaceAsync process loopback with a device
+//! The Wine path hooks the shared-mode IAudioRenderClient vtable to mirror the
+//! game's rendered output; native Windows uses ActivateAudioInterfaceAsync
+//! process loopback with a device
 //! loopback fallback.
 
 use std::ffi::c_void;

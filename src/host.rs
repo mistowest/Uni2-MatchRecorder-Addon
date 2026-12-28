@@ -1,8 +1,8 @@
 //! JSON response model consumed by addon/main.lua (IPC protocol v1).
 //!
-//! Field shapes mirror EntryToJson/BuildHostJson in native/src/controller.cpp:
-//! jobs use empty strings (not null) for absent paths and keep `chara_name`
-//! as the original JSON array.
+//! Field shapes preserve the original host.json contract: jobs use empty
+//! strings (not null) for absent paths and keep `chara_name` as the original
+//! JSON array.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

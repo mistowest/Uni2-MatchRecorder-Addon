@@ -2,8 +2,8 @@
 //!
 //! All controller semantics live in `match-recorder-core`. This module owns
 //! the host runtime lifetimes: the 50 ms controller loop, the dedicated
-//! finalization worker, environment/replay-folder discovery and the shutdown
-//! handshake matching native/src/controller.cpp.
+//! finalization worker, environment/replay-folder discovery and the graceful
+//! shutdown handshake.
 
 use std::ffi::c_char;
 use std::path::{Path, PathBuf};

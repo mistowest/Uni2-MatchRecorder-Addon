@@ -1,7 +1,7 @@
-//! Localized native controller messages, ported from the legacy C++ catalog.
+//! Localized native controller messages, ported from the legacy catalog.
 //!
-//! The catalog mirrors native/src/i18n.cpp: en (default), pt-BR and es. Keys are
-//! internal and kept stable so Lua-visible host/status strings match the DLL.
+//! The catalog contains en (default), pt-BR and es. Keys are internal and kept
+//! stable so Lua-visible host/status strings match the native DLL contract.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 

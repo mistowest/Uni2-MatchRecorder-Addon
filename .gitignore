@@ -18,10 +18,6 @@
 /ipc/
 /work/
 
-# Test runtime
-/tests/harness_work/
-/tests/capture_work/
-
 # Tooling / editors / OS
 __pycache__/
 *.pyc

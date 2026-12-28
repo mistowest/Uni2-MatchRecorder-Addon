@@ -2,12 +2,11 @@
 #
 # Targets:
 #   make deps           Download + build pinned FFmpeg/x264 static libraries (Win32 x86).
-#   make build          Compile build/MatchRecorderCore.dll (Win32 x86).
+#   make build          Compile build/MatchRecorderCore.dll from the Rust workspace (Win32 x86).
 #   make package        Build and create dist/MatchRecorder-<version>.zip (+ .sha256).
 #   make release-deps   Package third_party/dist + licenses for a GitHub release asset.
 #   make release        Create all release assets in dist/ (add-on zip, deps zip, GPL sources).
-#   make test-tools     Compile the standalone test harnesses into tests/*.exe.
-#   make clean          Remove build/, dist/ and generated test artifacts.
+#   make clean          Remove build/, dist/ and Cargo build artifacts.
 #   make distclean      clean + remove third_party/dist, third_party/cache and third_party/src.
 #
 # Release zips are written to dist/. Extract the add-on zip into
@@ -20,16 +19,18 @@
 #   DEPS_CACHE=<dir>    Downloaded source tarballs (checksum-verified).
 #   DEPS_PREFIX=<dir>   Configure prefix embedded in the static libraries (neutral).
 #   JOBS=<n>            Parallel build jobs for `make deps` (default: nproc).
+#   CARGO=<path>        Cargo executable (default: cargo).
+#   RUST_TARGET=<triple> Rust target triple (default: i686-pc-windows-gnu).
+#   CARGO_TARGET_DIR=<dir> Cargo target directory (default: target).
+#   RUST_LINKER=<path>  Optional linker for the Rust Windows GNU target.
 #   BUILD_DIR=<dir>     Default build.
 #   DIST_DIR=<dir>      Default dist.
 #   VERSION=<x.y.z>     Override the version read from addon/addon.ini.
 
 TC ?= $(HOME)/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin
-CXX := $(TC)/i686-w64-mingw32-clang++
 CC_CROSS := $(TC)/i686-w64-mingw32-gcc
 AR := $(TC)/i686-w64-mingw32-ar
 RANLIB := $(TC)/i686-w64-mingw32-ranlib
-OBJDUMP := $(TC)/i686-w64-mingw32-objdump
 NASM ?= $(shell command -v nasm 2>/dev/null || echo "$(HOME)/build-uni2-mr/nasm/nasm")
 
 FFMPEG_DIST ?= third_party/dist
@@ -53,26 +54,30 @@ DEPS_STAMP := $(FFMPEG_DIST)/.matchrecorder-deps
 DEPS_PATH := $(abspath $(TC)):$(patsubst %/,%,$(dir $(abspath $(NASM)))):$$PATH
 JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 
+CARGO ?= cargo
+RUST_TARGET ?= i686-pc-windows-gnu
+CARGO_TARGET_DIR ?= target
+RUST_LINKER ?=
+
 BUILD_DIR ?= build
 DIST_DIR ?= dist
 VERSION ?= $(shell sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*//p' addon/addon.ini | tr -d '\r' | head -n1)
 
-SOURCES := json util i18n audio_capture recorder controller dllmain
-OBJS := $(addprefix $(BUILD_DIR)/obj/,$(addsuffix .o,$(SOURCES)))
-CXXFLAGS := -std=c++17 -O2 -Wall -Wno-unused-function -I native/include -I $(FFMPEG_DIST)/include
-SYS_LIBS := -lbcrypt -lole32 -lshell32
-FFMPEG_LIBS := -lavformat -lavcodec -lswresample -lswscale -lavutil -lx264
-LDLIBS := -L$(FFMPEG_DIST)/lib $(FFMPEG_LIBS) $(SYS_LIBS)
+RUST_DLL := $(CARGO_TARGET_DIR)/$(RUST_TARGET)/release/match_recorder_native.dll
+RUST_LINKER_ENV := CARGO_TARGET_$(shell echo "$(RUST_TARGET)" | tr '[:lower:]-' '[:upper:]_')_LINKER
 DLL := $(BUILD_DIR)/MatchRecorderCore.dll
 REQUIRED_LIBS := libavformat libavcodec libswresample libswscale libavutil libx264
 
-.PHONY: all deps deps-build build package release-deps release test-tools clean distclean check-env check-deps
+.PHONY: all deps deps-build build rust-build package release-deps release clean distclean check-env check-deps check-rust
 
 all: build
 
 check-env:
 	@if [ -z "$(VERSION)" ]; then echo "ERROR: could not read Version from addon/addon.ini" >&2; exit 1; fi
-	@if [ ! -x "$(CXX)" ]; then echo "ERROR: compiler not found: $(CXX)" >&2; echo "Set TC=/path/to/llvm-mingw/bin" >&2; exit 1; fi
+	@if ! grep -Fq "pub const NATIVE_VERSION: &str = \"$(VERSION)\";" src/platform.rs; then \
+	  echo "ERROR: NATIVE_VERSION in src/platform.rs does not match Version $(VERSION)" >&2; \
+	  exit 1; \
+	fi
 	@for lib in $(REQUIRED_LIBS); do \
 	  if [ ! -f "$(FFMPEG_DIST)/lib/$$lib.a" ]; then \
 	    echo "ERROR: static library not found: $(FFMPEG_DIST)/lib/$$lib.a" >&2; \
@@ -84,7 +89,7 @@ check-env:
 
 check-deps:
 	@if [ -z "$(VERSION)" ]; then echo "ERROR: could not read Version from addon/addon.ini" >&2; exit 1; fi
-	@for tool in "$(CXX)" "$(CC_CROSS)" "$(AR)" "$(RANLIB)"; do \
+	@for tool in "$(CC_CROSS)" "$(AR)" "$(RANLIB)"; do \
 	  if [ ! -x "$$tool" ]; then \
 	    echo "ERROR: toolchain tool not found: $$tool" >&2; \
 	    echo "Set TC=/path/to/llvm-mingw/bin" >&2; \
@@ -190,19 +195,26 @@ deps-build: check-deps
 	@printf '%s\n' "FFmpeg $(FFMPEG_VERSION)" "x264 $(X264_COMMIT)" > "$(DEPS_STAMP)"
 	@echo "[ok] third-party libraries ready in $(FFMPEG_DIST)"
 
-build: check-env $(DLL)
+check-rust:
+	@if ! command -v "$(CARGO)" >/dev/null 2>&1; then \
+	  echo "ERROR: cargo not found; install Rust stable and the $(RUST_TARGET) target" >&2; \
+	  exit 1; \
+	fi
+	@if command -v rustup >/dev/null 2>&1 && ! rustup target list --installed 2>/dev/null | grep -qx "$(RUST_TARGET)"; then \
+	  echo "ERROR: Rust target $(RUST_TARGET) is not installed (run: rustup target add $(RUST_TARGET))" >&2; \
+	  exit 1; \
+	fi
 
-$(BUILD_DIR)/obj/%.o: native/src/%.cpp native/include/AddonApi.h
-	@mkdir -p $(dir $@)
-	@echo "[cc] $<"
-	@$(CXX) $(CXXFLAGS) -c $< -o $@
-
-$(DLL): $(OBJS)
-	@mkdir -p $(dir $@)
-	@echo "[ld] $@"
-	@$(CXX) -shared -static -o $@ $(OBJS) -Wl,--kill-at $(LDLIBS)
+rust-build: check-env check-rust
+	@echo "[cargo] match-recorder-native ($(RUST_TARGET), release)"
+	@FFMPEG_DIST="$(abspath $(FFMPEG_DIST))" \
+	 $(if $(strip $(RUST_LINKER)),$(RUST_LINKER_ENV)="$(RUST_LINKER)") \
+	 $(CARGO) build --locked -p match-recorder-native --target $(RUST_TARGET) --release
+	@mkdir -p "$(BUILD_DIR)"
+	@install -m 0644 "$(RUST_DLL)" "$(DLL)"
 	@echo "[ok] $@"
-	@if [ -x "$(OBJDUMP)" ]; then $(OBJDUMP) -p $@ | sed -n '/Export Table/,/Import Table/p' | head -12; fi
+
+build: rust-build
 
 # Builds the release zip only. Nothing is copied into the game or UNI2-IM folder.
 package: check-env build
@@ -237,21 +249,9 @@ release: package release-deps
 	@echo "[ok] release assets in $(DIST_DIR)/:"
 	@ls -1 "$(DIST_DIR)"
 
-# Optional developer harnesses (not part of the release).
-test-tools: check-env
-	@echo "[cc] tests/dll_harness.exe"
-	@$(CXX) -std=c++17 -O2 -static -o tests/dll_harness.exe tests/dll_harness.cpp -I native/include
-	@echo "[cc] tests/capture_harness.exe"
-	@$(CXX) -std=c++17 -O2 -static -o tests/capture_harness.exe tests/capture_harness.cpp -I native/include -ldsound -lole32 -luuid -luser32
-	@echo "[cc] tests/audio_probe.exe"
-	@$(CXX) -std=c++17 -O2 -static -o tests/audio_probe.exe tests/audio_probe.cpp -ldsound -lole32 -loleaut32 -luuid -luser32 -ladvapi32
-	@echo "[cc] tests/encode_test.exe"
-	@$(CXX) -std=c++17 -O2 -static -o tests/encode_test.exe tests/encode_test.cpp -I $(FFMPEG_DIST)/include $(LDLIBS)
-	@echo "[ok] test tools built in tests/"
-
 clean:
-	@rm -rf "$(BUILD_DIR)" "$(DIST_DIR)" tests/*.exe tests/harness_work tests/capture_work
-	@echo "Cleaned build/, dist/ and test artifacts."
+	@rm -rf "$(BUILD_DIR)" "$(DIST_DIR)" "$(CARGO_TARGET_DIR)"
+	@echo "Cleaned build/, dist/ and Cargo artifacts."
 
 distclean: clean
 	@rm -rf "$(FFMPEG_DIST)" "$(DEPS_CACHE)" "$(DEPS_SRC)"

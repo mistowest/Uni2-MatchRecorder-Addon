@@ -16,9 +16,8 @@ fn main() {
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let workspace_root = manifest_dir
         .parent()
-        .and_then(Path::parent)
         .map(Path::to_path_buf)
-        .unwrap_or(manifest_dir);
+        .unwrap_or_else(|| manifest_dir.clone());
     let dist = std::env::var_os("FFMPEG_DIST")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

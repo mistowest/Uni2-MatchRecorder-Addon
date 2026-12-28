@@ -1,9 +1,8 @@
 //! 32-bit FFmpeg/x264 FFI declarations and exact Win32 x86 struct layouts.
 //!
-//! The FFmpeg libraries are built for Win32 x86 with the same configuration as
-//! the C++ reference build (FFmpeg 7.1.1 + x264). Every struct that Rust reads
-//! or writes has compile-time size/offset assertions against the clang layout
-//! dumped from the bundled headers.
+//! The FFmpeg libraries are built for Win32 x86 with the pinned configuration
+//! (FFmpeg 7.1.1 + x264). Every struct that Rust reads or writes has compile-
+//! time size/offset assertions against the i686 ABI layout from the headers.
 
 #![allow(non_camel_case_types, non_snake_case, dead_code)]
 

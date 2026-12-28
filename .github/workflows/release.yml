@@ -31,7 +31,7 @@ jobs:
         run: |
           VERSION="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*//p' addon/addon.ini | tr -d '\r' | head -n1)"
           test -n "$VERSION"
-          grep -Fq "kNativeVersion = \"$VERSION\"" native/src/util.h
+          grep -Fq "pub const NATIVE_VERSION: &str = \"$VERSION\";" src/platform.rs
           grep -Fq 'local VERSION = "'"$VERSION"'"' addon/main.lua
           if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != "v${VERSION}" ]]; then
             echo "Tag ${GITHUB_REF_NAME} does not match add-on version v${VERSION}" >&2
@@ -43,7 +43,8 @@ jobs:
       - name: Install build utilities
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl git jq python3 xz-utils unzip
+          sudo apt-get install -y build-essential curl git jq python3 xz-utils unzip \
+            gcc-mingw-w64-i686 binutils-mingw-w64-i686
 
       - name: Install pinned llvm-mingw toolchain
         shell: bash
@@ -55,7 +56,7 @@ jobs:
           mkdir -p "$HOME/toolchains"
           tar -xJf /tmp/llvm-mingw.tar.xz -C "$HOME/toolchains"
           TOOLCHAIN="$HOME/toolchains/llvm-mingw-${VERSION}-msvcrt-ubuntu-22.04-x86_64/bin"
-          test -x "$TOOLCHAIN/i686-w64-mingw32-clang++"
+          test -x "$TOOLCHAIN/i686-w64-mingw32-gcc"
           echo "TC=$TOOLCHAIN" >> "$GITHUB_ENV"
           echo "$TOOLCHAIN" >> "$GITHUB_PATH"
 
@@ -73,10 +74,17 @@ jobs:
           "$HOME/nasm/bin/nasm" -v
           echo "NASM=$HOME/nasm/bin/nasm" >> "$GITHUB_ENV"
 
+      - name: Install stable Rust with the Win32 x86 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-gnu
+
       - name: Build pinned FFmpeg and x264 dependencies
         run: make deps JOBS=2
 
       - name: Package add-on only
+        env:
+          RUST_LINKER: /usr/bin/i686-w64-mingw32-gcc
         run: make package JOBS=2
 
       - name: Verify DLL architecture and exports

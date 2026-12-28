@@ -2,6 +2,24 @@
 
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Changed
+
+- Native core rewritten in Rust with no C++ code left in the repository:
+  - `match-recorder-core` (root `src/`) owns the platform-independent controller, protocol v1,
+    history, jobs, session, localization, logging and media boundary;
+  - `match-recorder-native` (`native/`, Win32 x86) owns the UNI2-IM Addon API v7 exports, IPC
+    worker, logging glue and the D3D9/WASAPI/Wine/FFmpeg media backend behind `cfg(ffmpeg)`;
+  - when FFmpeg static libraries are absent, the Windows crate still compiles against the honest
+    `UnavailableMediaBackend` (CI path); `make deps` + `make build`/`make package` link the pinned
+    FFmpeg/x264 static libraries into `MatchRecorderCore.dll`;
+  - bootstrapped C++ sources, `native/include/AddonApi.h` and the C++ test harnesses were removed;
+    the ABI is mirrored in `native/src/abi.rs`;
+  - `Makefile` and GitHub workflows build the Rust workspace (Rust >= 1.80, `i686-pc-windows-gnu`,
+    GNU MinGW linker) and validate `NATIVE_VERSION` in `src/platform.rs`;
+  - documentation updated for the Rust-only layout and workflow.
+
 ## [1.3.0] — 2026-12-28
 
 ### Added

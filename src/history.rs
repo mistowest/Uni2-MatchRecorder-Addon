@@ -75,7 +75,7 @@ pub struct HistoryEntry {
     pub profile: String,
     pub out_width: i32,
     pub out_height: i32,
-    /// Legacy identity used only while loading; the C++ controller never serializes it.
+    /// Legacy identity used only while loading; it is never serialized back.
     #[serde(rename = "_uid", skip_serializing, default)]
     pub uid: String,
 }
@@ -117,7 +117,7 @@ impl Default for HistoryEntry {
 }
 
 impl HistoryEntry {
-    /// Read one entry using the same defaults and coercions as EntryFromJson in C++.
+    /// Read one entry using the same defaults and coercions as the legacy loader.
     pub fn from_legacy_json(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
         let job = get_string(object, "job", "");
@@ -306,7 +306,7 @@ pub(crate) fn temp_path(path: &Path, tag: &str) -> std::path::PathBuf {
 
 /// Parse settings with the legacy parser's per-field fallback to the previous
 /// settings. Missing fields keep `fallback`; invalid enum/value choices use the
-/// controller's normalized defaults where C++ does.
+/// controller's normalized defaults.
 pub fn parse_settings_value(raw: &Value, fallback: &RecorderSettings) -> RecorderSettings {
     let Some(object) = raw.as_object() else {
         return fallback.clone();
@@ -388,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_settings_parser_keeps_fallback_fields_and_clamps_like_cpp() {
+    fn raw_settings_parser_keeps_fallback_fields_and_clamps_like_legacy() {
         let fallback = RecorderSettings {
             enabled: false,
             format: "mkv".into(),
@@ -477,7 +477,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_loader_preserves_uid_and_applies_cpp_defaults() {
+    fn legacy_loader_preserves_uid_and_applies_legacy_defaults() {
         let value = serde_json::json!({
             "job": "series-a",
             "_uid": "custom-uid",

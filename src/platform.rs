@@ -2,7 +2,7 @@
 //!
 //! Paths are kept as normal [`PathBuf`] values. The controller stores display
 //! paths in job entries and converts them back to internal paths when opening
-//! files, matching the C++ InternalPath/DisplayPath pair under Wine.
+//! files, preserving the Wine drive-path behavior of the original controller.
 
 use std::ffi::CString;
 use std::fs;
@@ -116,7 +116,7 @@ impl PlatformEnv {
     }
 
     /// Resolve the configured output directory with the same defaults,
-    /// expansion and Wine drive mapping as ResolveOutputDir in util.cpp.
+    /// expansion and Wine drive mapping as the legacy ResolveOutputDir helper.
     pub fn resolve_output_dir(&self, raw_user_setting: &str) -> PathBuf {
         let trimmed = trim_ascii(raw_user_setting);
         if trimmed.is_empty() {
@@ -487,7 +487,7 @@ pub fn sanitize_job_key(job_id: &str) -> String {
     key
 }
 
-/// Base name using both Windows and Unix separators (matches util.cpp BaseName).
+/// Base name using both Windows and Unix separators (matches the legacy BaseName helper).
 pub fn base_name(path: &Path) -> String {
     base_name_text(&path.to_string_lossy())
 }

@@ -76,7 +76,7 @@ existing object to `libavcodec.a` with `ar` before installing; no upstream sourc
 | x264 | commit `c24e06c2e184345ceb33eb20a15d1024d9fd3497` (`x264.pc` reports `0.164.x`) |
 | Toolchain | `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64` (i686-w64-mingw32) |
 | NASM | 2.16.03 |
-| Mod API | `AddonApi.h` v7 (see `native/include/AddonApi.h`) |
+| Mod API | UNI2-IM Addon API v7 (mirrored in `native/src/abi.rs`) |
 
 Exact URLs, checksums and the release compliance checklist are in [SOURCES.md](SOURCES.md).
 

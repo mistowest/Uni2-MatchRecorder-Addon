@@ -1,7 +1,6 @@
-//! Legacy-compatible native controller state machine, recovery and finalization.
+//! Native controller state machine, recovery and finalization.
 //!
-//! The C++ controller in native/src/controller.cpp remains the behavioral
-//! reference. This module owns the same IPC state transitions, reply/status
+//! This module owns the same IPC state transitions, reply/status
 //! strings, history persistence, replay attachment, startup recovery and
 //! finalization rules while delegating media work through [`MediaBackend`].
 

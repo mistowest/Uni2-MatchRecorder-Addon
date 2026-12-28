@@ -1,9 +1,9 @@
 //! Controller log emission with a native host sink hook.
 //!
-//! The legacy C++ controller logged through `LogInfo`/`LogWarn`/`LogError`
-//! (`native/src/util.cpp`), which serialized writes, prefixed timestamps with
-//! millisecond precision and forwarded `[MatchRecorder] ...` lines to the host
-//! callback. The native crate installs its logger here so controller logs and
+//! The legacy controller logged through `LogInfo`/`LogWarn`/`LogError`, which
+//! serialized writes, prefixed timestamps with millisecond precision and
+//! forwarded `[MatchRecorder] ...` lines to the host callback. The native
+//! crate installs its logger here so controller logs and
 //! media logs share one mutex, one file and one host channel.
 
 use std::fs::OpenOptions;

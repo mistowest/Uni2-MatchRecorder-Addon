@@ -1,4 +1,4 @@
-//! Host + `work/native.log` logger matching native/src/util.cpp.
+//! Host + `work/native.log` logger preserving the original log format.
 
 #![allow(dead_code)]
 

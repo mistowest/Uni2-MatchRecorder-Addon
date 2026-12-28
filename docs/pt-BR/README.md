@@ -6,9 +6,9 @@ Add-on do **UNI2 Improvement Mod** (UNDER NIGHT IN-BIRTH II Sys:Celes) que grava
 partidas **online e offline** (VS Player / VS CPU) e exporta o vídeo (MP4 ou MKV) **pareado com os
 replays `.rep`** em uma pasta por série, capturando o áudio do jogo com fallback documentado para loopback do dispositivo no Windows.
 
-Tudo roda dentro do mod: uma DLL nativa 32-bit (Win32 x86) com FFmpeg/libx264 estáticos cuida da
-captura, áudio e encoding, e um add-on Lua fornece a UI, o HUD e os eventos das partidas. Funciona
-no Linux via Proton/Wine e no Windows.
+Tudo roda dentro do mod: uma DLL nativa 32-bit (Win32 x86) compilada em Rust com FFmpeg/libx264
+estáticos cuida da captura, áudio e encoding, e um add-on Lua fornece a UI, o HUD e os eventos das
+partidas. Funciona no Linux via Proton/Wine e no Windows.
 
 > Versão atual: **1.3.0** · Licença: **GPL-3.0** · Veja o [CHANGELOG](../../CHANGELOG.md).
 
@@ -75,20 +75,27 @@ As pastas `ipc/` e `work/` são criadas automaticamente pelo add-on em tempo de 
 
 ### Opção B — compilar do código-fonte
 
+Pré-requisitos: Rust stable (>= 1.80) com o target `i686-pc-windows-gnu`
+(`rustup target add i686-pc-windows-gnu`), um linker GNU MinGW 32 bits
+(`gcc-mingw-w64-i686` / `binutils-mingw-w64-i686` no Ubuntu) e o toolchain/NASM necessários para o
+`make deps` (veja [BUILD.md](BUILD.md)).
+
 ```bash
 git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder
 cd MatchRecorder
 make deps       # compila as bibliotecas estáticas FFmpeg/x264 em third_party/dist
-make build      # gera build/MatchRecorderCore.dll
+make build      # compila a DLL Rust como build/MatchRecorderCore.dll
 make package    # compila e monta dist/MatchRecorder-<versão>.zip (+ .sha256)
 ```
 
 O `make deps` baixa os fontes fixados do FFmpeg e do x264, confere os checksums SHA-256 e compila
-as bibliotecas usadas internamente pela DLL. O GitHub Release não publica um pacote separado dessas
-dependências: ele contém somente o ZIP do add-on e seu checksum. Para instalar, extraia o ZIP do add-on
-(ou copie `build/MatchRecorderCore.dll`,
-`addon/main.lua`, `addon/addon.ini` e `addon/ui/logo.png`) para `UNI2-IM/Addons/MatchRecorder/`, ou
-use o gerenciador de mods. Instruções de compilação, testes e release estão em [BUILD.md](BUILD.md).
+as bibliotecas usadas internamente pela DLL. O crate nativo Rust é compilado com Cargo e linka essas
+bibliotecas estáticas; quando elas não estão presentes, o check/build Windows ainda funciona com um
+backend de mídia indisponível honesto para CI. O GitHub Release não publica um pacote separado dessas
+dependências: ele contém somente o ZIP do add-on e seu checksum. Para instalar, extraia o ZIP do
+add-on (ou copie `build/MatchRecorderCore.dll`, `addon/main.lua`, `addon/addon.ini` e
+`addon/ui/logo.png`) para `UNI2-IM/Addons/MatchRecorder/`, ou use o gerenciador de mods. Instruções
+de compilação, testes e release estão em [BUILD.md](BUILD.md).
 
 ---
 
@@ -161,7 +168,8 @@ MatchRecorder/
 ├── README.md                  documentação principal (inglês, padrão)
 ├── CHANGELOG.md
 ├── LICENSE                    GPL-3.0
-├── Makefile                   deps / build / package / release / test-tools / clean
+├── Cargo.toml / Cargo.lock    workspace Rust raiz + pacote match-recorder-core
+├── Makefile                   deps / build / package / release / clean
 ├── addon/                     add-on Lua + manifesto + logo
 │   ├── addon.ini
 │   ├── main.lua
@@ -172,17 +180,13 @@ MatchRecorder/
 │   ├── IPC.md                 protocolo state.json / host.json (inglês)
 │   ├── pt-BR/                 documentação em português
 │   └── es/                    documentación en español
-├── native/                    código C++ da DLL (Win32 x86)
-│   ├── include/AddonApi.h     API de add-on do UNI2-IM v7
-│   └── src/
-│       ├── dllmain.cpp
-│       ├── controller.cpp/.h
-│       ├── recorder.cpp/.h
-│       ├── audio_capture.cpp/.h
-│       ├── i18n.cpp/.h        catálogo de mensagens nativo (en / pt-BR / es)
-│       ├── json.cpp/.h
-│       └── util.cpp/.h
-├── tests/                     harness da DLL, harness de captura D3D9, benchmark e sonda de áudio
+├── src/                       match-recorder-core: protocolo v1, controlador, histórico, i18n,
+│                              plataforma, logging e fronteira de mídia
+├── native/                    crate da DLL nativa Win32 x86 (match-recorder-native)
+│   ├── Cargo.toml
+│   ├── build.rs               detecção e linkagem das bibliotecas estáticas FFmpeg/x264
+│   └── src/                   exports API v7, worker IPC, logging, ABI e backend de mídia
+│       └── media/             hook/captura D3D9, áudio WASAPI/Wine, remux/encode FFmpeg
 ├── dist/                      pacote do add-on + checksum (gerados por `make package`, ignorados pelo git)
 └── third_party/               manifesto de fontes, licenças e build via `make deps` (dist/cache/src ignorados)
 ```
@@ -191,29 +195,26 @@ MatchRecorder/
 
 ## Status
 
-**Validado (Linux, GE-Proton 11-17):**
+**Validação automatizada (implementação Rust nesta branch):**
 
-- Add-on carrega e a DLL inicializa (`MatchRecorderCore v1.3.0 init (api=7, wine=1)`).
-- Hook de `Present` encadeado no Present do mod; harness de captura sem o jogo
-  (`tests/capture_harness.cpp`) com dispositivo D3D9 falso 1920×1080 + DirectSound:
-  - `leve` 60 fps: 360/360 quadros, 0 drops, 720p H.264 + AAC 48 kHz, 6,04 s, `status=ok`, vídeo + `.rep`
-    na pasta da série;
-  - `equilibrado` 30 fps MKV, `leve` com Reencodar, `alto` 1080p e fallback de `StretchRect` testados;
-  - linha do tempo do render thread (sem encode) ~3,5–4,7 ms por Present no harness (inclui `memcpy`
-    do dispositivo falso); o encode roda em thread separada abaixo do normal.
-- Sessão contínua (rematch → `finish`) e fluxo offline sintético (2 partidas sem `.rep` → pasta
-  própria) testados em `tests/dll_harness.cpp`; `host_version` reporta `1.3.0`.
-- Localização testada de ponta a ponta no harness da DLL com `MR_HARNESS_LANG=pt-BR` e `es` (status,
-  detalhes, respostas de comando, erros e `host_config` traduzidos) e tabelas do Lua verificadas
-  (`en`, `pt-BR`, `es` com as mesmas chaves).
-- Comando `open_folder`, teste de captura de 5 s e shutdown/`FreeLibrary` da DLL testados.
+- `cargo fmt --all -- --check`, `cargo test --workspace --all-targets` e
+  `cargo clippy --workspace --all-targets -- -D warnings` passam; os testes cobrem protocolo v1,
+  sessão/jobs, transições do controlador, histórico, localização, recuperação e finalização.
+- Os checks e o build release da DLL Win32 x86 passam tanto sem bibliotecas FFmpeg (caminho de
+  fallback da CI) quanto com as bibliotecas estáticas fixadas FFmpeg 7.1.1/x264. A DLL PE32 i386
+  resultante exporta `UNI2_AddonInit` e `UNI2_AddonShutdown`, e os layouts FFI i686 de
+  FFmpeg/Win32/D3D9 têm asserções em tempo de compilação.
+- `make package` compila a DLL Rust como `MatchRecorderCore.dll` e produz o ZIP de release com
+  checksum `.sha256` verificado.
 
-**Pendente de validação em jogo real:**
+**Pendente de validação em runtime:**
 
-- Fluxo completo em partidas reais: detecção offline (VS Player / VS CPU), cenas de rematch/fim, ícone
-  REC acima do GRD, `.rep` pareado por sessão, desempenho e idioma na UI real.
-- Caminho do Windows real (WASAPI process loopback / fallback, `SHGetFolderPathW`, `ShellExecuteW`):
-  compila, mas não foi executado num Windows neste ambiente.
+- Captura/áudio/encoding de ponta a ponta e fluxo em jogo sob Wine/Proton e Windows real (detecção
+  offline, cenas de rematch/fim, ícone REC acima do GRD, `.rep` pareado por sessão, WASAPI process
+  loopback/fallback, caminhos de shell/pastas e desempenho) ainda precisam de um ambiente 32-bit com
+  o jogo. A validação legada anterior no Wine/GE-Proton 11-17 exercitou esses caminhos na
+  implementação anterior e orientou os perfis atuais; a validação equivalente em runtime da DLL Rust
+  está pendente.
 
 Detalhes em [ARCHITECTURE.md](ARCHITECTURE.md#limitações-e-observações).
 
@@ -256,7 +257,6 @@ Detalhes em [ARCHITECTURE.md](ARCHITECTURE.md#limitações-e-observações).
 - [Documentación en español](../es/README.md) — área em espanhol.
 - [third_party/README.md](../../third_party/README.md) — como as bibliotecas estáticas FFmpeg/x264 são
   compiladas e licenciadas ([SOURCES.md](../../third_party/SOURCES.md) tem pins, checksums e GPL).
-- [tests/README.md](../../tests/README.md) — harness e ferramentas de teste.
 
 ---
 
@@ -264,5 +264,5 @@ Detalhes em [ARCHITECTURE.md](ARCHITECTURE.md#limitações-e-observações).
 
 O projeto é distribuído sob **GPL-3.0** (veja [LICENSE](../../LICENSE)), em razão do vínculo estático
 com FFmpeg (compilado com `--enable-gpl` e `--enable-libx264`) e x264 (GPLv2+). Os textos de licença de
-terceiros estão em `third_party/licenses/`. `native/include/AddonApi.h` é a API pública de add-ons do
-UNI2 Improvement Mod.
+terceiros estão em `third_party/licenses/`. A API pública de add-ons v7 do UNI2 Improvement Mod está
+espelhada em `native/src/abi.rs`.

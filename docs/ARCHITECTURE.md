@@ -5,8 +5,9 @@ Improvement Mod:
 
 1. **`addon/main.lua`** — Lua add-on: F1 UI, HUD, online and offline match detection, continuous
    session across rematches, events/commands and `uni2.replay.save_record`.
-2. **`MatchRecorderCore.dll`** — 32-bit native DLL (Win32 x86) registered as `Native` in `addon.ini`.
-   It is the controller, video/audio capture and encoder (static FFmpeg/libx264).
+2. **`MatchRecorderCore.dll`** — 32-bit native DLL (Win32 x86) built from the Rust workspace and
+   registered as `Native` in `addon.ini`. It is the controller, video/audio capture and encoder
+   (static FFmpeg/libx264).
 
 They exchange two JSON files in `UNI2-IM/Addons/MatchRecorder/ipc/` (`state.json` and `host.json`).
 The protocol is described in [IPC.md](IPC.md).
@@ -130,49 +131,62 @@ The protocol is described in [IPC.md](IPC.md).
 - **Optimized IPC**: `state.json` is rewritten on events/commands and about every 1 s (heartbeat); Lua
   reads `host.json` every ~500 ms and immediately after sending a command/event.
 
-## 2. Native DLL (`native/`)
+## 2. Native DLL (`src/` + `native/`)
+
+The native DLL is implemented in Rust. The root crate (`match-recorder-core`) contains
+platform-independent controller and domain logic in `src/` (`controller.rs`, `platform.rs`,
+`i18n.rs`, `history.rs`, `jobs.rs`, `host.rs`, `logging.rs`, `media.rs`); the Win32 host and media
+adapter crate (`match-recorder-native`) lives in `native/src/` (`lib.rs`,
+`abi.rs`, `ipc.rs`, `logging.rs`, and `media/{mod,hook,recorder,audio,remux,ffi,win}.rs`).
+`native/build.rs` links the pinned FFmpeg/x264 static libraries from `FFMPEG_DIST` or
+`third_party/dist`; when they are absent the crate still compiles with the honest
+`UnavailableMediaBackend` fallback (no recordings are fabricated).
 
 ### Lifecycle
 
 - Exports `UNI2_AddonInit(const Uni2AddonHost* host, const char* addonDir)` and
-  `UNI2_AddonShutdown()` (`extern "C"`, `__stdcall`; exported undecorated via `-Wl,--kill-at`).
-- `UNI2_AddonInit`: validates the API (`UNI2_ADDON_API_VERSION == 7`), calls `UtilInit`, registers
-  frame, render and device lost/reset callbacks, creates and starts the `Controller` (which opens
-  `ipc/` and `work/`, loads history, runs recovery and starts the finalization worker).
-- `UNI2_AddonShutdown`: disables the Present hook via `setHookEnabled(target, false)`, calls
-  `Controller::Shutdown()` (finalizes active capture, waits for the worker up to ~5 s, cancels the
-  rest) and `AudioCapture::Shutdown()` (restores the Wine audio hook vtable).
+  `UNI2_AddonShutdown()` (`extern "system"`, `__stdcall`; exported undecorated via `-Wl,--kill-at`).
+- `UNI2_AddonInit` (`native/src/lib.rs`): validates the API (`UNI2_ADDON_API_VERSION == 7`),
+  creates `ipc/` and `work/`, initializes logging and installs the core log sink, registers frame,
+  render and device lost/reset callbacks, and starts the IPC worker/controller (which loads history,
+  runs recovery and starts the finalization worker).
+- `UNI2_AddonShutdown`: logs shutdown, disables the Present hook (`hook::before_shutdown`), stops the
+  controller/IPC worker (finalizes the active capture, waits for the worker up to ~5 s, cancels the
+  rest), shuts down the media/audio hooks (`audio::instance().shutdown()`, `hook::shutdown`) and clears
+  the log sink/host state.
 - The mod calls `UNI2_AddonShutdown` in `DllMain(DLL_PROCESS_DETACH)` before `FreeLibrary`.
 
 ### Localization (native)
 
-- `native/src/i18n.h` / `native/src/i18n.cpp` implement a message catalog with keys mapped to
-  `en` (default), `pt-BR` and `es` strings:
-  - `SetLanguage(code)` / `NormalizeLanguage(code)` select the active language (atomic index);
-  - `Tr(key)` returns the localized string (missing keys fall back to English/the key);
-  - `Trf(key, ...)` formats the localized string with printf-style arguments.
-- The active language comes from `state.json` → `settings.language`; `Controller::ApplySettings()`
-  calls `SetLanguage()` when the setting changes and on startup (`en` by default).
+- `src/i18n.rs` implements a message catalog with keys mapped to `en` (default), `pt-BR` and `es`
+  strings:
+  - `normalize_language(code)` selects the canonical language code;
+  - `translate_for(language, key)` returns the localized string (missing keys fall back to English/the
+    key);
+  - `format_for(language, key, args)` formats the localized string with the Lua-compatible argument
+    placeholders.
+- The active language comes from `state.json` → `settings.language`; the controller applies it when
+  the setting changes and on startup (`en` by default).
 - All user-visible strings produced by the controller, recorder and audio capture (status text,
-  details, command replies, notes, errors, `last_error`, history entries, `host_config`) go through
-  `Tr`/`Trf`, so `host.json` is localized with the same language as the Lua UI.
+  details, command replies, notes, errors, `last_error`, history entries, `host_config`) use the
+  catalog, so `host.json` is localized with the same language as the Lua UI.
 - Logs (`work/native.log` and the mod log) are always English (`INFO`, `WARN`, `ERROR` prefixes) and
   are not localized.
 
 ### Video hook (D3D9)
 
 - The DLL tries to install the hook from the frame callback and from the render callback
-  (`host->createHook(vtable[17], MatchRecorderPresent, &original, "MatchRecorderPresent")`, retrying
-  every 2 s).
+  (`host->createHook(vtable[17], present_hook, &original, "MatchRecorderPresent")`, retrying every
+  2 s) via `native/src/media/hook.rs`.
 - The game's `Present` (target) has the mod's gate; `createHook` chains our hook on top of the mod's
   Present. `original` points to the previous gate/trampoline.
-- `MatchRecorderPresent` calls `Recorder::PresentCapture(device)` **before** `original`, to capture the
-  game backbuffer without the mod's overlays, then forwards to `original`.
+- The Present hook calls `present_capture(device)` **before** `original`, to capture the game
+  backbuffer without the mod's overlays, then forwards to `original`.
 - Fallback: if the hook is not installed, the render callback (`registerRenderCallback`) calls
-  `Recorder::RenderCallback`.
+  `render_callback`.
 - `DeviceLost`/`DeviceReset` free/recreate capture resources (pool, RTs and fallback flag).
 
-### Capture and encode (`recorder.cpp`)
+### Capture and encode (`native/src/media/recorder.rs`)
 
 - **Profiles** (`QualityProfile`):
 
@@ -183,39 +197,39 @@ The protocol is described in [IPC.md](IPC.md).
   | `alto` | native (up to 1080p) | native | `bilinear` | `veryfast`, CRF 18, 1 thread |
 
   All use `tune=zerolatency`, GOP = `fps * 2`, no B-frames; configurable FPS (30/60).
-- **Render thread** (`CaptureFrame`, called from `Present`):
-  1. rate-limits (`nextCaptureQpc_`) and obtains the backbuffer (`GetBackBuffer`);
+- **Render thread** (`capture_frame`, called from `Present`):
+  1. rate-limits (`next_capture_qpc`) and obtains the backbuffer (`GetBackBuffer`);
   2. if the profile asks for 720p and the backbuffer is larger, downscales on the GPU with
      `StretchRect(backbuffer → RT 720p, LINEAR/NONE)` and calls `GetRenderTargetData` into a
      `SYSTEMMEM` pool surface (3.7 MB instead of 8.3 MB); on failure, automatically falls back to
-     direct native readback (`scalePathFailed_`, logs once) and recreates the pool at native size;
+     direct native readback (`scale_path_failed`, logs once) and recreates the pool at native size;
   3. if direct backbuffer readback fails, tries an intermediate RT (`StretchRect` + readback);
-  4. queues a `QueuedFrame` with a `shared_ptr<StagingEntry>` (pool of 4 surfaces) — no `LockRect`,
+  4. queues a `QueuedFrame` with a `Arc<StagingEntry>` (pool of 4 surfaces) — no `LockRect`,
      `memcpy` or encode on the render thread.
 - **Encode thread** (`THREAD_PRIORITY_BELOW_NORMAL`, 1 thread):
   - `LockRect` + `sws_scale` (BGRA → YUV420P) + `UnlockRect`, returns the surface to the pool
-    (`ReleaseStaging` → graveyard drained on the next frame, discarding old pool generations);
+    (`release_staging` → graveyard drained on the next frame, discarding old pool generations);
   - `libx264` (`preset`/`crf`/`tune`/`thread_count=1`) and `AAC` 192 kbps 48 kHz stereo;
-  - audio: recycled buffers (`audioFree_`) in `OnAudioData`; the encode thread processes batches of up
+  - audio: recycled buffers (`audio_free`) in `on_audio_data`; the encode thread processes batches of up
     to 8 chunks per iteration; `swr_convert` to stereo 48 kHz planar float, silence in gaps by QPC;
-  - pool exhausted (encoder behind) → frame dropped (`framesDropped_`), without blocking the render.
+  - pool exhausted (encoder behind) → frame dropped (`frames_dropped`), without blocking the render.
 - **Raw file** (`work/<job>_<seq>_raw.mkv`): Matroska with H.264 video and AAC audio; metadata in
   `..._raw.mkv.json` for recovery.
-- **Finalization** (`RemuxMedia`, on the worker): creates `.part.<pid>.<tid>.<fmt>` in the series
+- **Finalization** (`remux_media`, on the worker): creates `.part.<pid>.<tid>.<fmt>` in the series
   folder and renames atomically at the end:
   - `encode=copy` (**Quick copy**): copies the H.264 stream (`-c:v copy`) and AAC; for MP4 applies
     `movflags=+faststart`. Fast, size of the raw capture.
   - `encode=encode` (**Re-encode**): decodes the raw H.264 and re-encodes with libx264 `preset=fast`,
     `crf` (14–32), GOP ≈ 2 s; copies/remuxes the AAC. Produces a smaller file.
-  - Finalization is cancellable (`cancelRequested_`) so it does not block shutdown.
-- **Validation**: `ProbeMedia` checks that the raw/final file has video and minimum duration (raw ≥
+  - Finalization is cancellable (`cancel` flag) so it does not block shutdown.
+- **Validation**: `probe_media` checks that the raw/final file has video and minimum duration (raw ≥
   0.4 s, final ≥ 0.3 s); otherwise the job is `failed`/`partial` with a descriptive `error`. If the
   final file has no audio, adds the note `no audio track` (localized via `note.no_audio_track`).
 
-### Audio (`audio_capture.cpp`)
+### Audio (`native/src/media/audio.rs`)
 
 - Wine detection: `GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version")`.
-- **Wine/Proton** (`StartWine`):
+- **Wine/Proton** (`start_wine`):
   - creates an auxiliary WASAPI client (`IMMDeviceEnumerator` → `IAudioClient::Initialize` shared →
     `GetService(IAudioRenderClient)`) and reads the `IAudioRenderClient` vtable;
   - applies `VirtualProtect(PAGE_EXECUTE_READWRITE)` to the vtable page and swaps entries `3`
@@ -223,45 +237,45 @@ The protocol is described in [IPC.md](IPC.md).
     (float32 stereo 48 kHz on Wine; other formats converted via libswresample) into an internal sink;
   - the game's `dsound`/`mmdevapi` mix contains only the game process audio. The host descriptor is
     `game audio (Wine DirectSound)`, `audio_only_game=true` (localized);
-  - on shutdown, `RestoreWineHook()` restores the original vtable entries.
-- **Real Windows** (`StartWindows`):
-  1. **Process loopback** (`StartProcessLoopback`): `ActivateAudioInterfaceAsync` with
+  - on shutdown, `restore_wine_hook()` restores the original vtable entries.
+- **Real Windows** (`start_windows`):
+  1. **Process loopback** (`start_process_loopback`): `ActivateAudioInterfaceAsync` with
      `AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK`,
      `VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`, `TargetProcessId = GetCurrentProcessId()`,
      `ProcessLoopbackMode = INCLUDE_TARGET_PROCESS_TREE`,
      `AUDCLNT_STREAMFLAGS_LOOPBACK | EVENTCALLBACK | AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`.
      Captures only the game process (`game audio (process loopback)`, `audio_only_game=true`).
-  2. **Fallback** (`StartDeviceLoopback`): default endpoint loopback
+  2. **Fallback** (`start_device_loopback`): default endpoint loopback
      (`AUDCLNT_STREAMFLAGS_LOOPBACK | EVENTCALLBACK`) if process loopback fails (e.g. Windows without
      support). `audio_only_game=false`; the controller records the note
      `audio from default device (not isolated per process)` in the job history (localized).
   3. If both fail, capture continues without audio and the note is `no audio: <error>` (localized).
 - The audio descriptor and `audio_only_game` are published in `host_config` (`ipc/host.json`).
 
-### Controller (`controller.cpp`)
+### Controller (`src/controller.rs`)
 
-- **Main loop** (`kLoopSleepMs = 50 ms`): only reads/parses `state.json` when size or mtime change
+- **Main loop** (`LOOP_SLEEP_MS = 50 ms`): only reads/parses `state.json` when size or mtime change
   (`GetFileAttributesExW`); the stamp is only saved after reading a valid `proto=1` JSON (if the add-on
   is mid-write, retries on the next tick). Applies settings (including language), processes events and
-  commands, runs timers and publishes `host.json` (~1 s when idle, immediately when `dirty_`).
+  commands, runs timers and publishes `host.json` (~1 s when idle, immediately when `dirty`).
 - **Events**: accepted by increasing `id`; the DLL replies with `ack_event`.
   - `prepare`: starts the series capture (`kind=match`); if another capture exists, finalizes the
     previous one ("new series started").
   - `started`: records one more match in the same capture (`matchesStarted`, `match_index`).
-  - `ended`: attaches the `.rep`/report to the capture (`cap->replays`, `matchesEnded`, meta) without
+  - `ended`: attaches the `.rep`/report to the capture (`cap.replays`, `matchesEnded`, meta) without
     stopping the capture; a missing `.rep` stays pending (`pending_replays_`) to be consolidated at
-    finalization. If the job is not active, falls back to `HandleReplayOnly` (copies the replay to its
+    finalization. If the job is not active, falls back to `handle_replay_only` (copies the replay to its
     own folder; offline without `.rep` is ignored).
   - `finish`: stops the active capture and queues finalization ("series ended"/reason).
   - `abort`: cancels a capture (preparation that never became a match); `shutdown`: finalizes the
     active capture.
 - **Timers and limits**:
-  - `stale`: no renewed `state.json` for `kStaleTimeoutSeconds = 20 s` during an active capture stops
+  - `stale`: no renewed `state.json` for `STALE_TIMEOUT_SECONDS = 20 s` during an active capture stops
     and finalizes the capture (protects against closing the game / freezing).
-  - `kMaxCaptureSeconds = 1800 s` (30 min) per capture.
-  - `kEventMaxAgeSeconds = 8 s`: events older than that are marked *stale*.
-  - `kTestSeconds = 5 s`: duration of the `test` command.
-  - `kShutdownGraceSeconds = 5 s` for the finalization worker before cancelling.
+  - `MAX_CAPTURE_SECONDS = 1800 s` (30 min) per capture.
+  - `EVENT_MAX_AGE_SECONDS = 8 s`: events older than that are marked *stale*.
+  - `TEST_SECONDS = 5 s`: duration of the `test` command.
+  - `SHUTDOWN_GRACE_SECONDS = 5 s` for the finalization worker before cancelling.
 - **Commands**:
   - `test`: starts a `kind=test` capture with `stop_at = now + 5 s`; final name
     `capture_test_YYYYMMDD-HHMMSS` in the output folder root. Reply:
@@ -271,17 +285,17 @@ The protocol is described in [IPC.md](IPC.md).
   - Unknown: `cmd_result.ok=false` with `Unknown command: <name>` (localized).
 - **Names and output folders**:
   - Test: `capture_test_<local time of capture>.<fmt>` (output folder root).
-  - Series (`kind=match`): own folder `UniqueDirPath(baseOutDir, <stem of the series' 1st .rep or
+  - Series (`kind=match`): own folder `unique_dir_path(baseOutDir, <stem of the series' 1st .rep or
     UNI2_<job>>)` (`_2`, `_3`, ... suffix on collision), containing:
     - video `<stem of the 1st .rep>.<fmt>` (or `UNI2_<job>.<fmt>` without a replay), via
-      `UniqueOutputBase`;
+      `unique_output_base`;
     - each `.rep` of the series copied with its **original name** (collision suffix) via
-      `CopyFileAtomic` (temporary + rename). Originals in `UNI2-IM/Replays` are never moved or deleted.
+      `copy_file_atomic` (temporary + rename). Originals in `UNI2-IM/Replays` are never moved or deleted.
   - `replay_only`: own folder named after the replay stem (or `UNI2_<job>`), with the copied `.rep`.
   - `folder`, `reps[]`, `matches`, `rep_count`, `profile`, `out_width/out_height` are published in the
     job.
 - **History** (`work/history.json`):
-  - Keeps up to `kMaxHistoryEntries = 40` finished entries (`ok`, `partial`, `failed`, `replay_only`),
+  - Keeps up to `MAX_HISTORY_ENTRIES = 40` finished entries (`ok`, `partial`, `failed`, `replay_only`),
     sorted by newest creation; `kind=test` jobs are not included.
   - `host.json.jobs` publishes at most 12 recent jobs (includes tests and in-progress jobs) for the UI.
 - **Recovery** (at controller start and during `Finished`):
@@ -290,7 +304,7 @@ The protocol is described in [IPC.md](IPC.md).
     from the name; queues finalization with the note `recovered after controller restart` (localized).
   - Raw files < 20 KB and orphan `.json` files are deleted.
   - Old `.part.*` files are removed at startup (root and 1-level subfolders).
-  - `ScanUnpairedReplays`: scans `UNI2-IM/Replays/*_MR-*.rep`; for each without a known job/copy,
+  - `scan_unpaired_replays`: scans `UNI2-IM/Replays/*_MR-*.rep`; for each without a known job/copy,
     copies it to its own folder as `replay_only` (note
     `replay recovered (controller was not active at match end)`, localized), keeping the original file
     name.
@@ -300,9 +314,10 @@ The protocol is described in [IPC.md](IPC.md).
     (normally `%USERPROFILE%\Videos\UNI2-Recordings`).
   - Relative paths resolve against the home directory (`Z:\home\<USER>` on Wine, `%USERPROFILE%` on
     Windows); `~/...` and absolute Unix paths on Wine (`/...` → `Z:\...`) are accepted.
-  - The folder is created if it does not exist (`EnsureDir`).
+  - The folder is created if it does not exist (`ensure_dir`).
 - **Logs**: `work/native.log` (local timestamp, English `WARN`/`ERROR` prefixes) and a mirror in the
-  mod log via `host->log` (prefix `[MatchRecorder]`).
+  mod log via `host->log` (prefix `[MatchRecorder]`). Rotation and host forwarding live in
+  `native/src/logging.rs`; the core reaches it through the sink in `src/logging.rs`.
 
 ## 3. Runtime file formats
 
@@ -321,22 +336,28 @@ The protocol is described in [IPC.md](IPC.md).
   it only reads the `.rep` saved by the game itself with the `MR-` tag and copies it.
 - The Present hook is chained to the mod hook and disabled before `FreeLibrary`; the Wine audio hook
   restores the original vtable entries on shutdown.
-- The finalization worker uses `cancelRequested_` to cancel remux/re-encode and keep the raw capture
-  for recovery when the game closes during export.
+- The finalization worker uses an atomic cancellation flag to abort remux/re-encode and keep the raw
+  capture for recovery when the game closes during export.
 
 ## Limitations and notes
 
-- **Validation without the game** (Wine/GE-Proton 11-17): `tests/dll_harness.cpp` covers the event
-  cycle, continuous session with rematch, offline session with 2 matches and per-session folder
-  (and native localization via `MR_HARNESS_LANG`); `tests/capture_harness.cpp` uses a fake 1920×1080
-  D3D9 device + DirectSound and validated `leve` 60 fps (360/360 frames, 0 drops, 720p + AAC,
-  `status=ok`), `equilibrado` 30 fps MKV, `leve` with Re-encode, `alto` 1080p and the
-  `StretchRect`/`GetRenderTargetData` fallbacks.
-- **Real-game validation**: the real test on 2026-12-28 (v1.1.0) showed drops/hitches with 1080p
+- **Automated validation (Rust)**: `cargo fmt --all -- --check`,
+  `cargo test --workspace --all-targets` (protocol v1, session/jobs, controller, history,
+  localization, recovery and finalization behavior), and
+  `cargo clippy --workspace --all-targets -- -D warnings`. The Windows x86 target is checked and
+  built in release mode both without FFmpeg libraries (CI fallback path) and with the pinned
+  FFmpeg/x264 static libraries; the PE32 i386 DLL exports `UNI2_AddonInit` and
+  `UNI2_AddonShutdown`, and the i686 FFmpeg/Win32/D3D9 FFI layouts have compile-time assertions.
+- **Pending runtime validation**: end-to-end capture/audio/encoding under Wine/Proton and real
+  Windows (WASAPI process loopback/device fallback, shell/folder paths), plus the full in-game flow
+  (offline detection, rematch scenes, HUD above the GRD, performance and localization in the real
+  UI), still need a 32-bit runtime/game environment. Earlier legacy validation on Wine/GE-Proton 11-17
+  covered the event cycle, continuous sessions, fake-device capture profiles (`leve` 60 fps 720p,
+  `equilibrado` 30 fps MKV, `leve` re-encode, `alto` 1080p and fallback paths) and informed the
+  profile defaults; the Rust port preserves that behavior but is pending equivalent runtime checks.
+- **Real-game profile history**: the real test on 2026-12-28 (v1.1.0) showed drops/hitches with 1080p
   capture + `veryfast`; therefore v1.2.0 made `leve` the default profile (720p `superfast`, 1 thread,
-  GPU downscale, no `LockRect`/`memcpy` on the render thread). The full flow in real matches (offline
-  detection, rematch scenes, HUD above the GRD, performance, localization in the real UI) still needs
-  to be validated in-game.
+  GPU downscale, no `LockRect`/`memcpy` on the render thread).
 - **Offline**: detection depends on the scenes/`in_match`/battle mode observed in the mod logs (scene
   1 = battle; scene 15 = rematch transition; 3/5/11 = menus; mode 1 = replay). If the game stays in
   scene 1 with `in_match=true` on the offline result screen, the match end is only detected when
@@ -347,4 +368,4 @@ The protocol is described in [IPC.md](IPC.md).
   build 20348+/Windows 11); on unsupported versions the device fallback is used and recorded in
   `note`.
 - **Legacy host**: the earlier external Python + ffmpeg + PipeWire/PulseAudio host was replaced by
-  the native DLL in v1.1.0.
+  the native DLL in v1.1.0; the native DLL is now implemented in Rust.

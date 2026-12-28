@@ -1,4 +1,4 @@
-//! FFmpeg probing and remux/transcode implementation matching native/src/recorder.cpp.
+//! FFmpeg probing and remux/transcode implementation for final output files.
 
 use std::ffi::c_int;
 use std::path::Path;

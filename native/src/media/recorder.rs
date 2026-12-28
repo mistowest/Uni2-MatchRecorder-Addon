@@ -1,8 +1,8 @@
 //! D3D9 readback capture, libx264/AAC encoding and raw MKV pipeline.
 //!
-//! Mirrors native/src/recorder.cpp. The render/Present thread copies the
-//! backbuffer into staged SYSTEMMEM surfaces; the encode thread locks those
-//! surfaces, converts BGRA to YUV420P and muxes the raw Matroska stream.
+//! The render/Present thread copies the backbuffer into staged SYSTEMMEM
+//! surfaces; the encode thread locks those surfaces, converts BGRA to YUV420P
+//! and muxes the raw Matroska stream.
 
 use std::collections::VecDeque;
 use std::ffi::{c_int, c_void};

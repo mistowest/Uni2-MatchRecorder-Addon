@@ -2,14 +2,16 @@
 
 ## Overview
 
-`MatchRecorderCore.dll` is a static **Win32 x86 (PE32)** binary, compiled on Linux with llvm-mingw
-i686. It embeds FFmpeg 7.1.1 and x264; the static libraries are built from pinned upstream sources
-into `third_party/dist` with `make deps`. The GitHub Release does not provide a separate dependency
-asset. The Lua add-on and logo are copied unchanged.
+`MatchRecorderCore.dll` is a **Win32 x86 (PE32)** binary built from the Rust
+workspace at the repository root and linked against static FFmpeg 7.1.1 and x264 libraries.
+The static libraries are built from pinned upstream sources into
+`third_party/dist` with `make deps`. The GitHub Release does not provide a
+separate dependency asset. The Lua add-on and logo are copied unchanged.
 
 ```
-native/src/*.cpp + native/include/AddonApi.h + static FFmpeg/x264 (third_party/dist)
-        │  llvm-mingw i686 (C++17)
+src/*.rs (match-recorder-core) + native/src/*.rs (match-recorder-native)
+        + static FFmpeg/x264 (third_party/dist) + Win32/D3D9 FFI
+        │  rustc / cargo (i686-pc-windows-gnu, GNU linker)
         ▼
 build/MatchRecorderCore.dll  (exports UNI2_AddonInit / UNI2_AddonShutdown)
         │  make package
@@ -18,27 +20,40 @@ dist/MatchRecorder-<version>.zip
   └── MatchRecorder/{addon.ini, main.lua, ui/logo.png, MatchRecorderCore.dll}
 ```
 
-`make package` compiles the DLL and writes the release zip and its `.sha256` checksum to `dist/`.
-Installing into `UNI2-IM/Addons/MatchRecorder/` is a separate step: extract the zip or copy the four
-runtime files yourself (or use your mod manager).
+`make build` compiles `target/i686-pc-windows-gnu/release/match_recorder_native.dll`
+and installs it as `build/MatchRecorderCore.dll`. `make package` builds the DLL
+and writes the release zip and its `.sha256` checksum to `dist/`. Installing
+into `UNI2-IM/Addons/MatchRecorder/` is a separate step: extract the zip or copy
+the four runtime files yourself (or use your mod manager).
 
 ## Prerequisites
 
-- Linux x86_64 (tested on Ubuntu 22.04) with `make`, `bash`, `python3` (zip assembly), `curl`, `tar`,
-  `xz` and `sha256sum`.
-- **llvm-mingw i686** — tested with `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64` (binaries
-  `i686-w64-mingw32-clang++`, `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`,
-  `i686-w64-mingw32-ranlib` and `i686-w64-mingw32-objdump`). The Makefile looks for it by default at
-  `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin`; override with
-  `TC=/path/to/bin`.
-- **NASM 2.16.03** for the x264/FFmpeg assembly sources. The Makefile uses `nasm` from `PATH` if
-  present and otherwise falls back to `$HOME/build-uni2-mr/nasm/nasm`; override with
-  `NASM=/path/to/nasm`.
-- `native/include/AddonApi.h` (add-on API v7) is included in the repository.
+- Linux x86_64 (tested on Ubuntu 22.04) with `make`, `bash`, `python3` (zip
+  assembly), `curl`, `tar`, `xz` and `sha256sum`.
+- **Rust stable (>= 1.80)** with the **`i686-pc-windows-gnu`** target
+  (`rustup target add i686-pc-windows-gnu`) and Cargo.
+- **32-bit MinGW GNU toolchain** for linking the Rust DLL: on Ubuntu
+  `gcc-mingw-w64-i686` and `binutils-mingw-w64-i686` provide
+  `i686-w64-mingw32-gcc` and `i686-w64-mingw32-objdump`. If another linker is
+  desired or an llvm-mingw toolchain appears first in `PATH`, pass
+  `RUST_LINKER=/path/to/i686-w64-mingw32-gcc` (or set
+  `CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER`).
+- **llvm-mingw i686** — tested with `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64`
+  (binaries `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`,
+  `i686-w64-mingw32-ranlib` and `i686-w64-mingw32-objdump`). It is used to build
+  the pinned FFmpeg/x264 static libraries. The Makefile looks for it by default
+  at `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin`;
+  override with `TC=/path/to/bin`.
+- **NASM 2.16.03** for the x264/FFmpeg assembly sources. The Makefile uses
+  `nasm` from `PATH` if present and otherwise falls back to
+  `$HOME/build-uni2-mr/nasm/nasm`; override with `NASM=/path/to/nasm`.
+- The UNI2-IM Addon API v7 ABI is mirrored in `native/src/abi.rs`.
 
-The static FFmpeg/x264 libraries are not stored in git. `make deps` downloads the pinned source
-tarballs, verifies their SHA-256 checksums and builds them into `third_party/dist` (details in
-[../third_party/README.md](../third_party/README.md)). There is no prebuilt dependency ZIP in GitHub Releases.
+The static FFmpeg/x264 libraries are not stored in git. `make deps` downloads
+the pinned source tarballs, verifies their SHA-256 checksums and builds them
+into `third_party/dist` (details in
+[../third_party/README.md](../third_party/README.md)). There is no prebuilt
+dependency ZIP in GitHub Releases.
 
 ## Third-party libraries
 
@@ -46,18 +61,23 @@ tarballs, verifies their SHA-256 checksums and builds them into `third_party/dis
 make deps
 ```
 
-This builds x264 (commit `c24e06c2e184345ceb33eb20a15d1024d9fd3497`) and FFmpeg 7.1.1 as minimal
-static i686 libraries with the neutral prefix `/opt/uni2-mr`:
+This builds x264 (commit `c24e06c2e184345ceb33eb20a15d1024d9fd3497`) and
+FFmpeg 7.1.1 as minimal static i686 libraries with the neutral prefix
+`/opt/uni2-mr`:
 
-- FFmpeg libraries: `libavformat`, `libavcodec`, `libavutil`, `libswscale`, `libswresample`;
-- FFmpeg components: H.264 decoder/parser, AAC and libx264 encoders, MP4/Matroska muxers,
-  Matroska/MOV demuxers, `file` protocol (`--enable-gpl --enable-libx264`, no network, avdevice,
-  avfilter or postproc);
-- x264 static library without CLI, OpenCL, lavf, ffms, gpac, swscale, avs or interlaced support;
-- installed output: `third_party/dist/include/` and six `.a` files in `third_party/dist/lib/`.
+- FFmpeg libraries: `libavformat`, `libavcodec`, `libavutil`, `libswscale`,
+  `libswresample`;
+- FFmpeg components: H.264 decoder/parser, AAC and libx264 encoders, MP4/Matroska
+  muxers, Matroska/MOV demuxers, `file` protocol (`--enable-gpl
+  --enable-libx264`, no network, avdevice, avfilter or postproc);
+- x264 static library without CLI, OpenCL, lavf, ffms, gpac, swscale, avs or
+  interlaced support;
+- installed output: `third_party/dist/include/` and six `.a` files in
+  `third_party/dist/lib/`.
 
-Only the six libraries linked by the DLL are built and kept. Exact versions, URLs, checksums and GPL
-compliance notes are in [../third_party/SOURCES.md](../third_party/SOURCES.md).
+Only the six libraries linked by the DLL are built and kept. Exact versions,
+URLs, checksums and GPL compliance notes are in
+[../third_party/SOURCES.md](../third_party/SOURCES.md).
 
 ## Building the DLL
 
@@ -70,43 +90,54 @@ Root Makefile targets:
 
 | Target | Description |
 |---|---|
-| `make check-env` | Validates `Version` in `addon/addon.ini`, the compiler and the static libraries |
+| `make check-env` | Validates `Version` in `addon/addon.ini` and `NATIVE_VERSION` in `src/platform.rs`, and checks the static libraries |
+| `make check-rust` | Checks that Cargo and the Rust target are installed |
 | `make deps` | Downloads (SHA-256 verified) and builds FFmpeg 7.1.1 + x264 into `third_party/dist` |
-| `make build` (or `make`) | Compiles `build/MatchRecorderCore.dll` |
+| `make build` (or `make`) | Builds the Rust DLL into `target/` and copies it to `build/MatchRecorderCore.dll` |
 | `make package` | Builds the DLL and creates `dist/MatchRecorder-<version>.zip` + `.sha256` |
 | `make release-deps` | Legacy local target: creates a dependency ZIP + checksum; not used by GitHub Actions |
 | `make release` | Legacy local bundle target: creates the add-on, dependency and source archives; not used by GitHub Actions |
-| `make test-tools` | Compiles the standalone test harnesses into `tests/*.exe` |
-| `make clean` | Removes `build/`, `dist/`, `tests/*.exe`, `tests/harness_work/`, `tests/capture_work/` |
+| `make clean` | Removes `build/`, `dist/` and the Cargo `target/` directory |
 | `make distclean` | `clean` plus `third_party/dist/`, `third_party/cache/` and `third_party/src/` |
 
 Optional variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `TC` | `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin` | llvm-mingw i686 `bin/` directory |
+| `TC` | `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin` | llvm-mingw i686 `bin/` directory used by `make deps` |
 | `NASM` | `nasm` in `PATH`, else `$HOME/build-uni2-mr/nasm/nasm` | NASM executable |
 | `JOBS` | `nproc` | Parallel jobs for `make deps` |
 | `FFMPEG_DIST` | `third_party/dist` | Install prefix for `include/` and `lib/` (static FFmpeg/x264) |
 | `DEPS_CACHE` | `third_party/cache` | Cache for the verified source tarballs |
 | `DEPS_PREFIX` | `/opt/uni2-mr` | Configure prefix embedded in the static libraries |
+| `CARGO` | `cargo` | Cargo executable |
+| `RUST_TARGET` | `i686-pc-windows-gnu` | Rust target triple for the DLL |
+| `CARGO_TARGET_DIR` | `target` | Cargo build directory |
+| `RUST_LINKER` | unset | Optional linker for the Rust Windows GNU target |
 | `BUILD_DIR` | `build` | Output/build directory |
 | `DIST_DIR` | `dist` | Release asset directory |
 | `VERSION` | read from `addon/addon.ini` | Override the package version (`x.y.z`) |
 
-The Makefile compiles, with `-std=c++17 -O2 -Wall -Wno-unused-function`:
-
-`json.cpp`, `util.cpp`, `i18n.cpp`, `audio_capture.cpp`, `recorder.cpp`, `controller.cpp`,
-`dllmain.cpp`.
-
-And links:
+The Makefile invokes:
 
 ```bash
-i686-w64-mingw32-clang++ -shared -static -o build/MatchRecorderCore.dll \
-  build/obj/*.o -Wl,--kill-at \
-  -Lthird_party/dist/lib -lavformat -lavcodec -lswresample -lswscale -lavutil -lx264 \
-  -lbcrypt -lole32 -lshell32
+FFMPEG_DIST="$PWD/third_party/dist" \
+  cargo build --locked -p match-recorder-native \
+  --target i686-pc-windows-gnu --release
 ```
+
+`native/build.rs` locates the static libraries under `FFMPEG_DIST` (default
+`third_party/dist`), prints the link search path and links:
+
+```
+avformat avcodec swresample swscale avutil x264 bcrypt ole32 shell32
+```
+
+It also passes `-Wl,--kill-at` for the Windows GNU target so the `extern
+"system"` exports are undecorated. When the FFmpeg libraries are not present,
+the build still succeeds without the `ffmpeg` cfg and uses the honest
+`UnavailableMediaBackend` fallback; this is the configuration tested by the
+Rust CI workflow (no `third_party/dist` required).
 
 Check the exports:
 
@@ -118,84 +149,96 @@ i686-w64-mingw32-objdump -p build/MatchRecorderCore.dll | sed -n '/Export Table/
 
 ### Build notes
 
-- `-Wl,--kill-at` removes the `@N` decoration from `__stdcall` exports, which is what UNI2-IM looks
-  for (`UNI2_AddonInit`, `UNI2_AddonShutdown`).
-- `dllmain.cpp` includes API v7 (`native/include/AddonApi.h`) and uses only Win32 + D3D9.
-- The DLL imports only system DLLs (`bcrypt`, `KERNEL32`, `msvcrt`, `ole32`, `SHELL32`); FFmpeg and
-  x264 are statically linked and network support is not compiled in.
-- Warnings known to be harmless: `delete` on a class with non-virtual destructor in
-  `audio_capture.cpp`, unused fields in `recorder.h`, and `&&`/`||` precedence in `util.cpp`.
-- The native message catalog is `native/src/i18n.cpp` (generated/maintained table with `en`, `pt-BR`
-  and `es` columns). When adding a new native message, add the key to the catalog and use `Tr`/`Trf`.
+- `-Wl,--kill-at` removes the `@N` decoration from `__stdcall` exports, which is
+  what UNI2-IM looks for (`UNI2_AddonInit`, `UNI2_AddonShutdown`).
+- `native/src/abi.rs` mirrors UNI2-IM Addon API v7 with the same pointer
+  layout as the host-provided callback table.
+- The media backend uses hand-written Win32, D3D9, WASAPI and FFmpeg FFI. Every
+  FFmpeg struct layout has compile-time size/offset assertions for the i686
+  ABI; the FFmpeg build configuration is pinned by `make deps`.
+- The DLL imports only system DLLs (`KERNEL32`, `msvcrt`, `ole32`, `SHELL32`,
+  `USER32`, `USERENV`, `WS2_32`, `bcrypt`, `NTDLL`, plus Windows API-set
+  forwarding); FFmpeg and x264 are statically linked and network support is not
+  compiled in.
+- The native message catalog lives in `src/i18n.rs` (`en`, `pt-BR`, `es`).
+  When adding a new native message, add the key to the catalog and use the
+  controller's localization helpers.
 
 ### Rebuilding on Windows
 
-The code is C++17 + Win32/D3D9 and uses no Linux-only APIs. To produce the DLL on Windows:
+The source is Rust (edition 2021, MSRV 1.80) with Win32/D3D9 FFI and has no
+Linux-only APIs. To produce the DLL on Windows:
 
-1. Install an **i686 MinGW/LLVM-MinGW** toolchain (32-bit, e.g. MSYS2 `mingw-w64-i686-gcc` or
-   llvm-mingw i686).
-2. Build the static i686 FFmpeg/x264 libraries locally with `make deps`, as described in
-   [../third_party/README.md](../third_party/README.md).
-3. Compile the same `native/src/*.cpp` with
-   `-std=c++17 -O2 -Inative/include -Ithird_party/dist/include` and link as a DLL with the same
-   libraries (`-Wl,--kill-at` on lld/MinGW).
+1. Install a Rust toolchain with the **i686-pc-windows-gnu** target and a 32-bit
+   MinGW-w64 GNU linker/toolchain (for example MSYS2 `mingw-w64-i686-gcc`).
+2. Build the static i686 FFmpeg/x264 libraries according to
+   [../third_party/README.md](../third_party/README.md), or set `FFMPEG_DIST` to
+   an existing install prefix.
+3. Run `cargo build --locked -p match-recorder-native --target
+   i686-pc-windows-gnu --release` and copy
+   `target/i686-pc-windows-gnu/release/match_recorder_native.dll` to
+   `MatchRecorderCore.dll`.
 
-At runtime on Windows, the DLL only depends on the system DLLs above and the game.
+At runtime on Windows, the DLL only depends on the system DLLs above and the
+game.
 
 ## Installing into the add-on (manual)
 
-`make package` writes the release zip to `dist/`; copy or extract its contents into the mod folder:
+`make package` writes the release zip to `dist/`; copy or extract its contents
+into the mod folder:
 
 - `build/MatchRecorderCore.dll` → `UNI2-IM/Addons/MatchRecorder/MatchRecorderCore.dll`
 - `addon/main.lua` → `UNI2-IM/Addons/MatchRecorder/main.lua`
 - `addon/addon.ini` → `UNI2-IM/Addons/MatchRecorder/addon.ini`
 - `addon/ui/logo.png` → `UNI2-IM/Addons/MatchRecorder/ui/logo.png`
 
-Or simply extract `dist/MatchRecorder-<version>.zip` into `UNI2-IM/Addons/` (the zip already contains
-the `MatchRecorder/` folder). On the default Steam Linux install, that directory is:
+Or simply extract `dist/MatchRecorder-<version>.zip` into `UNI2-IM/Addons/` (the
+zip already contains the `MatchRecorder/` folder). On the default Steam Linux
+install, that directory is:
 `$HOME/.local/share/Steam/steamapps/common/UNDER NIGHT IN-BIRTH II Sys Celes/UNI2-IM/Addons/`.
 
 `ipc/` and `work/` are created at runtime.
 
 ## Tests
 
-Details in [../tests/README.md](../tests/README.md). Summary:
+Run from the repository root:
 
 ```bash
-make deps
-make build
-make test-tools   # builds tests/*.exe with the same toolchain
-
-# DLL harness (no game needed; fake host + IPC)
-cd tests
-rm -rf harness_work
-TC="$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin"
-WINE="$HOME/.local/share/Steam/compatibilitytools.d/GE-Proton11-17-x86_64/files/bin/wine"
-PFX="$HOME/.local/share/Steam/steamapps/compatdata/2076010/pfx"
-WINEDEBUG=-all WINEPREFIX="$PFX" "$WINE" ./dll_harness.exe
-
-# Optional: exercise native localization
-MR_HARNESS_LANG=pt-BR WINEDEBUG=-all WINEPREFIX="$PFX" "$WINE" ./dll_harness.exe
+cargo fmt --all -- --check
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-The harness creates `tests/harness_work/` (safe to delete afterwards). `capture_harness.cpp` (fake
-D3D9 + DirectSound) tests real capture and creates `tests/capture_work/`; commands are in
-[../tests/README.md](../tests/README.md).
-
-Lua syntax check (optional, if `luacheck` is available):
+The workspace tests cover the platform-independent controller contract
+(protocol v1 parsing/encoding, session/job state, history, localization,
+settings, commands, recovery and finalization behavior) and native adapter
+details (ABI layout, IPC/platform helpers, logging, fallback backend). The
+Rust CI workflow also runs:
 
 ```bash
-luacheck addon/main.lua
+cargo check -p match-recorder-native --target i686-pc-windows-gnu
+# after installing the MinGW GNU linker:
+cargo build -p match-recorder-native --target i686-pc-windows-gnu --release
 ```
+
+and verifies the generated PE32 i386 DLL exports. With FFmpeg libraries
+available, pass `FFMPEG_DIST=/path/to/dist` to enable the real media backend in
+the Windows build.
 
 ## Packaging and GitHub Releases
 
-The automated GitHub Actions workflow builds the native DLL, creates the add-on package, validates the Win32 x86 architecture and required exports, checks the package checksum, and publishes **only**:
+The automated GitHub Actions workflow builds the native DLL, creates the add-on
+package, validates the Win32 x86 architecture and required exports, checks the
+package checksum, and publishes **only**:
 
 - `MatchRecorder-<version>.zip` — the complete installable add-on (Lua files, logo, manifest and DLL).
 - `MatchRecorder-<version>.zip.sha256` — package checksum.
 
-The workflow runs `make deps` to compile the pinned FFmpeg/x264 static libraries required by the DLL, then runs `make package`. Those libraries are linked into `MatchRecorderCore.dll`; no separate FFmpeg executable, dependency ZIP or FFmpeg/x264 source archive is attached to the GitHub Release.
+The workflow runs `make deps` to compile the pinned FFmpeg/x264 static libraries
+required by the DLL, then runs `make package` with the Rust toolchain and GNU
+MinGW linker to build `MatchRecorderCore.dll`. Those libraries are linked into
+the DLL; no separate FFmpeg executable, dependency ZIP or FFmpeg/x264 source
+archive is attached to the GitHub Release.
 
 For a local build, use:
 
@@ -204,23 +247,36 @@ make deps
 make package
 ```
 
-This creates the same two package files in `dist/`. The Makefile still contains the optional `make release-deps` and `make release` developer targets for assembling dependency/source bundles locally; **they are not used by the automated GitHub Release workflow**.
+This creates the same two package files in `dist/`. The Makefile still contains
+the optional `make release-deps` and `make release` developer targets for
+assembling dependency/source bundles locally; **they are not used by the
+automated GitHub Release workflow**.
 
-The DLL statically links GPL-enabled FFmpeg and x264. Publishing only the installable ZIP does not remove applicable source-code obligations. The pinned source URLs, checksums, versions, build recipe and license texts remain documented in [../third_party/SOURCES.md](../third_party/SOURCES.md). The release package is not a standalone FFmpeg distribution.
+The DLL statically links GPL-enabled FFmpeg and x264. Publishing only the
+installable ZIP does not remove applicable source-code obligations. The pinned
+source URLs, checksums, versions, build recipe and license texts remain
+documented in [../third_party/SOURCES.md](../third_party/SOURCES.md). The
+release package is not a standalone FFmpeg distribution.
 
-The normal release is published by running the workflow from [GitHub Actions](https://github.com/mistowest/Uni2-MatchRecorder-Addon/actions/workflows/release.yml) or pushing a version tag matching `addon/addon.ini`. The workflow derives the release tag from that version and rejects a mismatched pushed tag.
+The normal release is published by running the workflow from
+[GitHub Actions](https://github.com/mistowest/Uni2-MatchRecorder-Addon/actions/workflows/release.yml)
+or pushing a version tag matching `addon/addon.ini`. The workflow derives the
+release tag from that version and rejects a mismatched pushed tag.
 
-`dist/MatchRecorder-<version>.zip` contains the `MatchRecorder/` folder with `addon.ini`, `main.lua`, `ui/logo.png` and `MatchRecorderCore.dll` (no `ipc/` or `work/`). The version is read from `addon/addon.ini` and checked against `kNativeVersion` in `native/src/util.h` and `VERSION` in `addon/main.lua`. Extract the ZIP into the UNI2-IM add-ons folder to install.
+`dist/MatchRecorder-<version>.zip` contains the `MatchRecorder/` folder with
+`addon.ini`, `main.lua`, `ui/logo.png` and `MatchRecorderCore.dll` (no `ipc/` or
+`work/`). The version is read from `addon/addon.ini` and checked against
+`NATIVE_VERSION` in `src/platform.rs` and `VERSION` in `addon/main.lua`.
+Extract the ZIP into the UNI2-IM add-ons folder to install.
 
 ## Generated files
 
 Ignored by git:
 
-- `build/` — objects, compiled DLL and temporary packaging directories.
+- `build/` — compiled DLL copy and temporary packaging directories.
 - `dist/` — add-on ZIP and checksum generated by `make package` (the optional local `make release` target also creates additional bundles).
+- `target/` — Cargo build output and incremental artifacts.
 - `third_party/dist/` — libraries and headers built locally by `make deps`.
 - `third_party/cache/` — verified upstream source tarballs.
 - `third_party/src/` — temporary build tree and logs while `make deps` runs.
-- `tests/harness_work/` — temporary directory of `dll_harness`.
-- `tests/capture_work/` — temporary directory of `capture_harness` (fake D3D9 + DirectSound).
-- `*.exe`, `*.o` — test binaries/objects.
+- `*.dll`, `*.pdb`, `*.o`, `*.obj`, `*.exe` — local build artifacts.

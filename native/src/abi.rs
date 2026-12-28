@@ -2,7 +2,7 @@
 //!
 //! Function-pointer slots not yet invoked by the Rust adapter use an opaque
 //! function type. All function pointers have the same pointer-sized ABI slot;
-//! the field order and C representation mirror native/include/AddonApi.h.
+//! the field order and C representation mirror UNI2-IM Addon API v7.
 
 use std::ffi::{c_char, c_void};
 

@@ -1,4 +1,4 @@
-//! D3D9 Present hook and host callback registration (native/src/dllmain.cpp).
+//! D3D9 Present hook and host callback registration.
 //!
 //! The hook is installed lazily from the add-on frame/render callbacks via
 //! `Uni2AddonHost::createHook`, using the `Present` vtable slot (index 17).
