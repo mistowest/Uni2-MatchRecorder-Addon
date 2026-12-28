@@ -148,13 +148,17 @@ fn read_state(path: &Path) -> Option<IpcState> {
 
 fn write_host_atomic(path: &Path, host: &HostState) -> std::io::Result<()> {
     let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "host IPC path has no parent")
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "host IPC path has no parent",
+        )
     })?;
     fs::create_dir_all(parent)?;
 
     let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let content = serde_json::to_vec(host)
-        .map_err(|error| std::io::Error::other(format!("host JSON serialization failed: {error}")))?;
+    let content = serde_json::to_vec(host).map_err(|error| {
+        std::io::Error::other(format!("host JSON serialization failed: {error}"))
+    })?;
     fs::write(&temp, content)?;
     if let Err(error) = fs::rename(&temp, path) {
         let _ = fs::remove_file(&temp);
