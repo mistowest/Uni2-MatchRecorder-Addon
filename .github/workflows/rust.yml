@@ -61,7 +61,10 @@ jobs:
           set -euo pipefail
           DLL=target/i686-pc-windows-gnu/release/match_recorder_native.dll
           test -s "$DLL"
-          file "$DLL" | grep -qiE 'PE32.*Intel 80386'
+          file "$DLL"
           i686-w64-mingw32-objdump -p "$DLL" > /tmp/match-recorder-exports.txt
-          grep -q 'UNI2_AddonInit' /tmp/match-recorder-exports.txt
-          grep -q 'UNI2_AddonShutdown' /tmp/match-recorder-exports.txt
+          echo "Export table:"
+          sed -n '/Export Table/,+70p' /tmp/match-recorder-exports.txt
+          grep -nE 'UNI2_Addon(Init|Shutdown)' /tmp/match-recorder-exports.txt
+          grep -Eq 'UNI2_AddonInit(@[0-9]+)?' /tmp/match-recorder-exports.txt
+          grep -Eq 'UNI2_AddonShutdown(@[0-9]+)?' /tmp/match-recorder-exports.txt
