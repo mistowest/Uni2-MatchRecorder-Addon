@@ -59,15 +59,19 @@ jobs:
           echo "TC=$TOOLCHAIN" >> "$GITHUB_ENV"
           echo "$TOOLCHAIN" >> "$GITHUB_PATH"
 
-      - name: Install NASM 2.16.03
+      - name: Build and install NASM 2.16.03
         shell: bash
         run: |
-          ARCHIVE=nasm-2.16.03-linux.tar.xz
-          curl -fL --retry 3 "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/linux/$ARCHIVE" -o "/tmp/$ARCHIVE"
-          mkdir -p "$HOME/nasm"
-          tar -xJf "/tmp/$ARCHIVE" -C "$HOME/nasm" --strip-components=1
-          test -x "$HOME/nasm/nasm"
-          echo "NASM=$HOME/nasm/nasm" >> "$GITHUB_ENV"
+          ARCHIVE=nasm-2.16.03.tar.xz
+          curl -fL --retry 3 "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/$ARCHIVE" -o "/tmp/$ARCHIVE"
+          mkdir -p "$HOME/nasm-src" "$HOME/nasm"
+          tar -xJf "/tmp/$ARCHIVE" -C "$HOME/nasm-src" --strip-components=1
+          cd "$HOME/nasm-src"
+          ./configure --prefix="$HOME/nasm"
+          make -j2
+          make install
+          "$HOME/nasm/bin/nasm" -v
+          echo "NASM=$HOME/nasm/bin/nasm" >> "$GITHUB_ENV"
 
       - name: Build complete release asset set
         run: make release JOBS=2
