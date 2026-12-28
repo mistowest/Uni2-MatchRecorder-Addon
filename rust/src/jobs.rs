@@ -42,11 +42,7 @@ impl JobRegistry {
         self.jobs.last().expect("job was just inserted")
     }
 
-    pub fn register(
-        &mut self,
-        entry: HistoryEntry,
-        requested_uid: Option<&str>,
-    ) -> &ManagedJob {
+    pub fn register(&mut self, entry: HistoryEntry, requested_uid: Option<&str>) -> &ManagedJob {
         let fallback_uid = format!("{}:{:.3}", entry.job, entry.created_epoch);
         let requested = requested_uid
             .filter(|uid| !uid.is_empty())
