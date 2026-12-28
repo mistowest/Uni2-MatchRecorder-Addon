@@ -103,7 +103,8 @@ fn run(addon_dir: PathBuf) {
                 host.host_config.encoder = "Rust media pipeline not yet available".into();
                 host.last_error.clear();
 
-                if let Err(error) = process_pending_events(&state, &mut session, unix_epoch_seconds())
+                if let Err(error) =
+                    process_pending_events(&state, &mut session, unix_epoch_seconds())
                 {
                     host.last_error = format!("failed to observe Lua event: {error}");
                 }
@@ -288,9 +289,15 @@ mod tests {
     #[test]
     fn pending_events_are_applied_in_numeric_order_but_not_acknowledged() {
         let mut state = IpcState::default();
-        state.events.insert("10".into(), event(10, IpcEventKind::Finish, "series"));
-        state.events.insert("2".into(), event(2, IpcEventKind::Prepare, "series"));
-        state.events.insert("3".into(), event(3, IpcEventKind::Started, "series"));
+        state
+            .events
+            .insert("10".into(), event(10, IpcEventKind::Finish, "series"));
+        state
+            .events
+            .insert("2".into(), event(2, IpcEventKind::Prepare, "series"));
+        state
+            .events
+            .insert("3".into(), event(3, IpcEventKind::Started, "series"));
 
         let mut session = RecorderSession::default();
         process_pending_events(&state, &mut session, 1_000).expect("events should be observed");
@@ -302,7 +309,9 @@ mod tests {
     #[test]
     fn malformed_event_is_not_committed() {
         let mut state = IpcState::default();
-        state.events.insert("1".into(), event(1, IpcEventKind::Prepare, ""));
+        state
+            .events
+            .insert("1".into(), event(1, IpcEventKind::Prepare, ""));
 
         let mut session = RecorderSession::default();
         assert!(process_pending_events(&state, &mut session, 1_000).is_err());
@@ -313,8 +322,12 @@ mod tests {
     #[test]
     fn replay_end_event_remains_observed_when_delayed() {
         let mut state = IpcState::default();
-        state.events.insert("1".into(), event(1, IpcEventKind::Prepare, "series"));
-        state.events.insert("2".into(), event(2, IpcEventKind::Ended, "series"));
+        state
+            .events
+            .insert("1".into(), event(1, IpcEventKind::Prepare, "series"));
+        state
+            .events
+            .insert("2".into(), event(2, IpcEventKind::Ended, "series"));
 
         let mut session = RecorderSession::default();
         process_pending_events(&state, &mut session, 10_000)
