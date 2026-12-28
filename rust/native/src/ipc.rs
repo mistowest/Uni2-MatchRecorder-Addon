@@ -11,13 +11,12 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
 use match_recorder_core::{
+    history::HistoryEntry,
+    protocol::{IPC_PROTOCOL_VERSION, RecorderSettings},
     ApplyOutcome, CommandResult, HostState, IpcEvent, IpcState, JobRegistry, JobSummary,
     RecorderSession, ReplaySummary,
 };
-use match_recorder_core::history::HistoryEntry;
-use match_recorder_core::protocol::RecorderSettings;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -113,9 +112,13 @@ fn run(addon_dir: PathBuf) {
                 host.host_config.encoder = "Rust media pipeline not yet available".into();
                 host.last_error.clear();
 
-                if let Err(error) =
-                    process_pending_events(&state, &mut session, &mut jobs, &settings, unix_epoch_seconds())
-                {
+                if let Err(error) = process_pending_events(
+                    &state,
+                    &mut session,
+                    &mut jobs,
+                    &settings,
+                    unix_epoch_seconds(),
+                ) {
                     host.last_error = format!("failed to observe Lua event: {error}");
                 } else if let Err(error) =
                     persist_history_if_changed(&history_path, &jobs, &mut history_snapshot)
@@ -132,11 +135,8 @@ fn run(addon_dir: PathBuf) {
                 if state.cmd.seq > 0 && state.cmd.seq > last_command_seq {
                     last_command_seq = state.cmd.seq;
                     host.cmd_seq = state.cmd.seq;
-                    let (ok, message) = handle_command(
-                        &state.cmd.name,
-                        &state.cmd.arg,
-                        &settings.output_dir,
-                    );
+                    let (ok, message) =
+                        handle_command(&state.cmd.name, &state.cmd.arg, &settings.output_dir);
                     host.cmd_result = Some(CommandResult {
                         seq: state.cmd.seq,
                         ok,
