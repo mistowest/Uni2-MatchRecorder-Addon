@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 pub const IPC_PROTOCOL_VERSION: u32 = 1;
@@ -104,7 +104,7 @@ pub struct IpcEvent {
     pub payload: EventPayload,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IpcEventKind {
     Prepare,
@@ -113,8 +113,25 @@ pub enum IpcEventKind {
     Finish,
     Abort,
     Shutdown,
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for IpcEventKind {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "prepare" => Self::Prepare,
+            "started" => Self::Started,
+            "ended" => Self::Ended,
+            "finish" => Self::Finish,
+            "abort" => Self::Abort,
+            "shutdown" => Self::Shutdown,
+            _ => Self::Unknown,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -182,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn ignores_unknown_fields_and_event_types_for_forward_compatibility() {
+    fn unknown_event_types_fall_back_without_rejecting_the_ipc_state() {
         let event: IpcEvent = serde_json::from_str(
             r#"{"id":1,"type":"future_event","job":"job-a","payload":{"offline":false,"future":true},"future_field":42}"#,
         )
