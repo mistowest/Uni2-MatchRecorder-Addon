@@ -84,9 +84,10 @@ make build      # gera build/MatchRecorderCore.dll
 make package    # compila e monta dist/MatchRecorder-<versão>.zip (+ .sha256)
 ```
 
-O `make deps` baixa os tarballs fixados do FFmpeg e do x264, confere os checksums SHA-256 e compila
-as bibliotecas usadas pela DLL. Você também pode extrair o asset `MatchRecorder-<versão>-win32-deps.zip`
-na raiz do repositório. Para instalar, extraia o zip do add-on (ou copie `build/MatchRecorderCore.dll`,
+O `make deps` baixa os fontes fixados do FFmpeg e do x264, confere os checksums SHA-256 e compila
+as bibliotecas usadas internamente pela DLL. O GitHub Release não publica um pacote separado dessas
+dependências: ele contém somente o ZIP do add-on e seu checksum. Para instalar, extraia o ZIP do add-on
+(ou copie `build/MatchRecorderCore.dll`,
 `addon/main.lua`, `addon/addon.ini` e `addon/ui/logo.png`) para `UNI2-IM/Addons/MatchRecorder/`, ou
 use o gerenciador de mods. Instruções de compilação, testes e release estão em [BUILD.md](BUILD.md).
 
@@ -183,7 +184,7 @@ MatchRecorder/
 │       ├── json.cpp/.h
 │       └── util.cpp/.h
 ├── tests/                     harness da DLL, harness de captura D3D9, benchmark e sonda de áudio
-├── dist/                      assets de release + checksums (gerados por `make release`, ignorados pelo git)
+├── dist/                      pacote do add-on + checksum (gerados por `make package`, ignorados pelo git)
 └── third_party/               manifesto de fontes, licenças e build via `make deps` (dist/cache/src ignorados)
 ```
 
