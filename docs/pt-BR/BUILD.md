@@ -78,8 +78,8 @@ Alvos do Makefile na raiz:
 | `make deps` | Baixa (com SHA-256) e compila FFmpeg 7.1.1 + x264 em `third_party/dist` |
 | `make build` (ou `make`) | Compila `build/MatchRecorderCore.dll` |
 | `make package` | Compila a DLL e cria `dist/MatchRecorder-<versão>.zip` + `.sha256` |
-| `make release-deps` | Cria `dist/MatchRecorder-<versão>-win32-deps.zip` + `.sha256` (bibliotecas + licenças) |
-| `make release` | Cria todos os assets em `dist/`: zip do add-on, zip de dependências e os dois tarballs de fonte |
+| `make release-deps` | Alvo local legado: cria ZIP de dependências + checksum; não é usado pelo GitHub Actions |
+| `make release` | Alvo local legado: cria pacotes do add-on, dependências e fontes; não é usado pelo GitHub Actions |
 | `make test-tools` | Compila os harnesses de teste em `tests/*.exe` |
 | `make clean` | Remove `build/`, `dist/`, `tests/*.exe`, `tests/harness_work/`, `tests/capture_work/` |
 | `make distclean` | `clean` + `third_party/dist/`, `third_party/cache/` e `third_party/src/` |
