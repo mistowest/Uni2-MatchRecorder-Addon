@@ -4,7 +4,7 @@
 //! function type. All function pointers have the same pointer-sized ABI slot;
 //! the field order and C representation mirror native/include/AddonApi.h.
 
-use std::ffi::c_char;
+use std::ffi::{c_char, c_void};
 
 pub const UNI2_ADDON_API_VERSION: u32 = 7;
 
@@ -12,6 +12,23 @@ pub type OpaqueHostFn = unsafe extern "system" fn();
 pub type HostLogFn = unsafe extern "system" fn(level: i32, message: *const c_char);
 pub type HostGetReplayFolderFn =
     unsafe extern "system" fn(out_buf: *mut c_char, out_size: usize) -> bool;
+pub type HostGetD3D9DeviceFn = unsafe extern "system" fn() -> *mut c_void;
+pub type HostCallbackThunk = unsafe extern "system" fn(user: *mut c_void);
+pub type HostRegisterCallbackFn =
+    unsafe extern "system" fn(callback: HostCallbackThunk, user: *mut c_void);
+pub type HostRegisterDeviceCallbacksFn = unsafe extern "system" fn(
+    on_lost: HostCallbackThunk,
+    on_reset: HostCallbackThunk,
+    user: *mut c_void,
+);
+pub type HostCreateHookFn = unsafe extern "system" fn(
+    target: *mut c_void,
+    detour: *mut c_void,
+    original: *mut *mut c_void,
+    label: *const c_char,
+) -> bool;
+pub type HostSetHookEnabledFn =
+    unsafe extern "system" fn(target: *mut c_void, enabled: bool) -> bool;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -49,7 +66,7 @@ pub struct Uni2AddonHost {
     pub mod_root_dir: *const c_char,
 
     pub log: Option<HostLogFn>,
-    pub get_d3d9_device: Option<OpaqueHostFn>,
+    pub get_d3d9_device: Option<HostGetD3D9DeviceFn>,
     pub get_game_window: Option<OpaqueHostFn>,
     pub get_imgui_context: Option<OpaqueHostFn>,
 
@@ -58,23 +75,23 @@ pub struct Uni2AddonHost {
     pub read_memory: Option<OpaqueHostFn>,
     pub write_memory: Option<OpaqueHostFn>,
 
-    pub register_frame_callback: Option<OpaqueHostFn>,
+    pub register_frame_callback: Option<HostRegisterCallbackFn>,
     pub register_overlay_callback: Option<OpaqueHostFn>,
     pub register_hud_callback: Option<OpaqueHostFn>,
     pub register_wnd_proc_callback: Option<OpaqueHostFn>,
-    pub register_device_callbacks: Option<OpaqueHostFn>,
+    pub register_device_callbacks: Option<HostRegisterDeviceCallbacksFn>,
 
     pub show_toast: Option<OpaqueHostFn>,
     pub notify: Option<OpaqueHostFn>,
     pub add_main_menu_button: Option<OpaqueHostFn>,
 
-    pub register_render_callback: Option<OpaqueHostFn>,
+    pub register_render_callback: Option<HostRegisterCallbackFn>,
     pub register_game_events: Option<OpaqueHostFn>,
     pub set_overlay_blocks_input: Option<OpaqueHostFn>,
 
-    pub create_hook: Option<OpaqueHostFn>,
+    pub create_hook: Option<HostCreateHookFn>,
     pub create_api_hook: Option<OpaqueHostFn>,
-    pub set_hook_enabled: Option<OpaqueHostFn>,
+    pub set_hook_enabled: Option<HostSetHookEnabledFn>,
 
     pub get_scene: Option<OpaqueHostFn>,
     pub get_scene_frames: Option<OpaqueHostFn>,

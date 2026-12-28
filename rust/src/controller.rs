@@ -6,8 +6,6 @@
 //! finalization rules while delegating media work through [`MediaBackend`].
 
 use std::collections::{HashMap, VecDeque};
-use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -27,7 +25,7 @@ use crate::platform::{
     is_dir, join_path, list_files, local_time_stamp, move_file_replace, now_steady_seconds,
     now_unix_double, os_error_code, read_text_file, replace_raw_suffix, replay_stem,
     sanitize_job_key, sanitize_stem, shell_open_folder, unique_dir_path, unique_file_path,
-    unique_output_base, unix_epoch_seconds_i64, write_text_atomic, PlatformEnv, NATIVE_VERSION,
+    unique_output_base, write_text_atomic, PlatformEnv, NATIVE_VERSION,
 };
 use crate::protocol::{EventPayload, IpcEvent, IpcEventKind, RecorderSettings};
 
@@ -417,28 +415,7 @@ impl Controller {
     }
 
     fn log(&self, level: i32, message: &str) {
-        let path = self.env.log_path();
-        if let Some(parent) = path.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let stamp = local_time_stamp(unix_epoch_seconds_i64(), "%H:%M:%S");
-        let prefix = match level {
-            2 => "ERROR ",
-            1 => "WARN ",
-            _ => "",
-        };
-        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let _ = writeln!(file, "[{stamp}] {prefix}{message}");
-        }
-    }
-
-    fn rotate_log(&self) {
-        let path = self.env.log_path();
-        if file_size(&path) > 2 * 1024 * 1024 {
-            let old = join_path(&self.env.work_dir, "native.old.log");
-            delete_file_quiet(&old);
-            let _ = move_file_replace(&path, &old);
-        }
+        crate::logging::log(&self.env, level, message);
     }
 
     pub fn initialize(&mut self, now_epoch: f64, steady_now: f64) {
@@ -448,7 +425,6 @@ impl Controller {
         // EnsureDir result is ignored in the legacy controller.
         let _ = ensure_dir_result(&self.env.ipc_dir);
         let _ = ensure_dir_result(&self.env.work_dir);
-        self.rotate_log();
         self.settings = RecorderSettings::default();
         self.settings.normalize();
         crate::i18n::set_language(&self.settings.language);
@@ -2573,6 +2549,7 @@ mod tests {
     use super::*;
     use crate::media::MediaInfo;
     use std::collections::HashMap;
+    use std::fs;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::Mutex;
 

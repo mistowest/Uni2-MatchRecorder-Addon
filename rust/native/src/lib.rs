@@ -4,6 +4,8 @@
 
 pub mod abi;
 mod ipc;
+mod logging;
+mod media;
 
 use std::ffi::{c_char, CStr};
 use std::path::PathBuf;
@@ -17,15 +19,8 @@ pub const CORE_IPC_PROTOCOL_VERSION: u32 = match_recorder_core::protocol::IPC_PR
 static HOST: AtomicPtr<Uni2AddonHost> = AtomicPtr::new(ptr::null_mut());
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
-const LOG_INFO: i32 = 0;
-const LOG_ERROR: i32 = 2;
-
-unsafe fn log(host: &Uni2AddonHost, level: i32, message: &'static [u8]) {
-    if let Some(callback) = host.log {
-        unsafe {
-            callback(level, message.as_ptr().cast::<c_char>());
-        }
-    }
+pub(crate) fn host_ptr() -> *const Uni2AddonHost {
+    HOST.load(Ordering::Acquire)
 }
 
 /// Entry point required by UNI2 Improvement Mod (API v7).
@@ -60,25 +55,23 @@ pub unsafe extern "system" fn UNI2_AddonInit(
     );
 
     let env = ipc::platform_env_from_host(host, addon_dir);
+    let _ = std::fs::create_dir_all(&env.ipc_dir);
+    let _ = std::fs::create_dir_all(&env.work_dir);
+    logging::init(&env.work_dir);
+    logging::info(&format!(
+        "MatchRecorderCore v{} init (api={}, wine={})",
+        match_recorder_core::platform::NATIVE_VERSION,
+        host.api_version,
+        i32::from(env.is_wine)
+    ));
+    match_recorder_core::logging::set_log_sink(Some(logging::log));
+    media::register_host_callbacks(host);
     if ipc::start(env).is_err() {
+        logging::error("failed to start native controller");
+        match_recorder_core::logging::set_log_sink(None);
         INITIALIZED.store(false, Ordering::Release);
         HOST.store(ptr::null_mut(), Ordering::Release);
-        unsafe {
-            log(
-                host,
-                LOG_ERROR,
-                b"Match Recorder Rust IPC worker failed to start\0",
-            );
-        }
         return false;
-    }
-
-    unsafe {
-        log(
-            host,
-            LOG_INFO,
-            b"Match Recorder Rust host initialized (API v7, Lua IPC v1)\0",
-        );
     }
     true
 }
@@ -93,14 +86,12 @@ pub unsafe extern "system" fn UNI2_AddonShutdown() {
         return;
     }
 
+    logging::info("MatchRecorderCore shutdown");
+    media::before_shutdown();
     ipc::stop();
-    let host = HOST.swap(ptr::null_mut(), Ordering::AcqRel);
-    if !host.is_null() {
-        let host = unsafe { &*host };
-        unsafe {
-            log(host, LOG_INFO, b"Match Recorder Rust host shutdown\0");
-        }
-    }
+    media::shutdown();
+    match_recorder_core::logging::set_log_sink(None);
+    HOST.store(ptr::null_mut(), Ordering::Release);
 }
 
 #[cfg(test)]

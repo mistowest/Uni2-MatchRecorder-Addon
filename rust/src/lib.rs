@@ -5,6 +5,7 @@ pub mod history;
 pub mod host;
 pub mod i18n;
 pub mod jobs;
+pub mod logging;
 pub mod media;
 pub mod platform;
 pub mod protocol;

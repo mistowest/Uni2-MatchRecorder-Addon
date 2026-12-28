@@ -14,9 +14,9 @@ use std::time::Duration;
 
 use match_recorder_core::controller::execute_finalize;
 use match_recorder_core::platform::{dir_name_text, join_path};
-use match_recorder_core::{
-    Controller, FinalizeExecution, FinalizeWork, MediaBackend, PlatformEnv, UnavailableMediaBackend,
-};
+use match_recorder_core::{Controller, FinalizeExecution, FinalizeWork, MediaBackend, PlatformEnv};
+
+use crate::media;
 
 use crate::abi::Uni2AddonHost;
 
@@ -135,9 +135,7 @@ pub fn start(env: PlatformEnv) -> Result<(), String> {
         return Ok(());
     }
 
-    // Stage 2 uses the honest unavailable backend. Stage 3 swaps this for the
-    // real Windows D3D9/WASAPI/FFmpeg implementation behind target gates.
-    let backend: Arc<dyn MediaBackend> = Arc::new(UnavailableMediaBackend);
+    let backend: Arc<dyn MediaBackend> = media::create_backend(&env);
     let controller = Controller::new(env, Arc::clone(&backend));
     let shared = Arc::new(Shared {
         controller: Mutex::new(controller),
@@ -205,7 +203,6 @@ pub fn stop() {
         let mut ctrl = lock_controller(shared);
         ctrl.shutdown_active_capture();
     }
-    shared.task_cv.notify_all();
     shared.backend.shutdown();
 
     shared.stop_worker.store(true, Ordering::Release);
