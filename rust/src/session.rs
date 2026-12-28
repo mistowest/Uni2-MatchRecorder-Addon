@@ -101,7 +101,8 @@ impl RecorderSession {
             }
             IpcEventKind::Ended => {
                 if !self.is_active_job(&event.job) {
-                    return Ok(if event.payload.no_capture || !event.job.is_empty() {
+                    let has_replay = event.payload.rep_name.as_deref().is_some_and(|name| !name.is_empty());
+                    return Ok(if has_replay {
                         ApplyOutcome::ReplayOnly
                     } else {
                         ApplyOutcome::Noop
@@ -227,10 +228,23 @@ mod tests {
     fn stale_events_are_ignored_but_ended_is_preserved_for_replay_recovery() {
         let mut session = RecorderSession::default();
         let stale_prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
-        let stale_ended = event(2, IpcEventKind::Ended, "orphan", EventPayload::default());
+        let orphan_replay = event(2, IpcEventKind::Ended, "orphan", EventPayload {
+            rep_name: Some("orphan.rep".into()),
+            ..Default::default()
+        });
 
         assert_eq!(session.apply(&stale_prepare, 1_100).unwrap(), ApplyOutcome::IgnoredStale);
-        assert_eq!(session.apply(&stale_ended, 1_100).unwrap(), ApplyOutcome::ReplayOnly);
+        assert_eq!(session.apply(&orphan_replay, 1_100).unwrap(), ApplyOutcome::ReplayOnly);
+    }
+
+    #[test]
+    fn offline_ended_without_a_replay_is_not_a_replay_only_job() {
+        let mut session = RecorderSession::default();
+        let ended = event(1, IpcEventKind::Ended, "offline-job", EventPayload {
+            offline: true,
+            ..Default::default()
+        });
+        assert_eq!(session.apply(&ended, 1_000).unwrap(), ApplyOutcome::Noop);
     }
 
     #[test]

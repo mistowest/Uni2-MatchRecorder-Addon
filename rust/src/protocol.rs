@@ -127,9 +127,9 @@ pub struct EventPayload {
     pub fallback: bool,
     pub ending: Option<String>,
     pub winner: Option<i32>,
-    pub chara: Option<i32>,
-    pub chara_name: Option<String>,
-    pub steam_id: Option<String>,
+    pub chara: Option<Vec<i32>>,
+    pub chara_name: Option<Vec<String>>,
+    pub steam_id: Option<Vec<String>>,
     pub rep_name: Option<String>,
     pub rep_bytes: Option<u64>,
     pub save_error: Option<String>,
@@ -153,18 +153,27 @@ mod tests {
             "job":"20261228-120000",
             "events":{"7":{
                 "id":7,
-                "type":"started",
+                "type":"ended",
                 "job":"20261228-120000",
                 "time":1700000000,
-                "payload":{"offline":true,"match_index":2,"start_clock":12.5}
+                "payload":{
+                    "offline":false,
+                    "match_index":2,
+                    "chara":[3,8],
+                    "chara_name":["Enkidu","Wagner"],
+                    "steam_id":["111","222"],
+                    "rep_name":"match.rep"
+                }
             }},
             "settings":{"enabled":true,"format":"mkv","fps":30}
         }"#;
 
         let state: IpcState = serde_json::from_str(json).expect("valid IPC v1 state");
         assert_eq!(state.proto, IPC_PROTOCOL_VERSION);
-        assert_eq!(state.events["7"].kind, IpcEventKind::Started);
+        assert_eq!(state.events["7"].kind, IpcEventKind::Ended);
         assert_eq!(state.events["7"].payload.match_index, Some(2));
+        assert_eq!(state.events["7"].payload.chara.as_ref().unwrap(), &[3, 8]);
+        assert_eq!(state.events["7"].payload.rep_name.as_deref(), Some("match.rep"));
         assert_eq!(state.settings.format, "mkv");
         assert_eq!(state.settings.fps, 30);
     }
