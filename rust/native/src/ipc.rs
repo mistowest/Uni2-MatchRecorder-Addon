@@ -11,7 +11,8 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use match_recorder_core::{CommandResult, HostState, IpcState, IPC_PROTOCOL_VERSION};
+use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
+use match_recorder_core::{CommandResult, HostState, IpcState};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
@@ -198,10 +199,12 @@ mod tests {
     fn host_state_is_written_as_complete_json() {
         let dir = temp_dir();
         let paths = IpcPaths::new(&dir);
-        let mut host = HostState::default();
-        host.lua_session = "lua-session-1".into();
-        host.host_version = HOST_VERSION.into();
-        host.status_text = "Rust native host online".into();
+        let host = HostState {
+            lua_session: "lua-session-1".into(),
+            host_version: HOST_VERSION.into(),
+            status_text: "Rust native host online".into(),
+            ..HostState::default()
+        };
 
         write_host_atomic(&paths.host, &host).expect("host state should be written");
 
