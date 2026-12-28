@@ -86,7 +86,7 @@ UNI2-IM/Addons/MatchRecorder/
 ### Option B — build from source
 
 ```bash
-git clone <your-repo> MatchRecorder
+git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder
 cd MatchRecorder
 make deps       # builds the static FFmpeg/x264 libraries into third_party/dist
 make build      # builds build/MatchRecorderCore.dll
