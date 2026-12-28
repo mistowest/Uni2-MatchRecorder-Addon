@@ -77,7 +77,7 @@ As pastas `ipc/` e `work/` são criadas automaticamente pelo add-on em tempo de 
 ### Opção B — compilar do código-fonte
 
 ```bash
-git clone <seu-repo> MatchRecorder
+git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder
 cd MatchRecorder
 make deps       # compila as bibliotecas estáticas FFmpeg/x264 em third_party/dist
 make build      # gera build/MatchRecorderCore.dll
