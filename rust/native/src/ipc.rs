@@ -11,9 +11,10 @@ use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use match_recorder_core::history::HistoryEntry;
+use match_recorder_core::protocol::RecorderSettings;
+use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
 use match_recorder_core::{
-    history::HistoryEntry,
-    protocol::{RecorderSettings, IPC_PROTOCOL_VERSION},
     ApplyOutcome, CommandResult, HostState, IpcEvent, IpcState, JobRegistry, JobSummary,
     RecorderSession, ReplaySummary,
 };
