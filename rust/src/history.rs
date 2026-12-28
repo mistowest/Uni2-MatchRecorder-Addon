@@ -13,7 +13,12 @@ impl RecorderSettings {
     /// Apply the same bounds and enum fallbacks as the legacy native controller.
     pub fn normalize(&mut self) {
         self.format = if self.format == "mkv" { "mkv" } else { "mp4" }.into();
-        self.encode = if self.encode == "encode" { "encode" } else { "copy" }.into();
+        self.encode = if self.encode == "encode" {
+            "encode"
+        } else {
+            "copy"
+        }
+        .into();
         self.crf = self.crf.clamp(14, 32);
         self.tail_sec = self.tail_sec.min(30);
         self.quality = match self.quality.as_str() {
