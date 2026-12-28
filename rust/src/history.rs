@@ -69,14 +69,34 @@ pub struct HistoryEntry {
 impl Default for HistoryEntry {
     fn default() -> Self {
         Self {
-            job: String::new(), kind: "match".into(), status: String::new(),
-            title: String::new(), video: String::new(), rep: String::new(),
-            duration: 0.0, size: 0, format: "mp4".into(), encode: "copy".into(),
-            crf: 20, created_epoch: 0.0, finished_epoch: 0.0, ending: String::new(),
-            winner: -1, chara_name: Vec::new(), error: String::new(), note: String::new(),
-            rep_name: String::new(), rep_bytes: 0, offline: false, matches: 0,
-            rep_count: 0, reps: Vec::new(), folder: String::new(), profile: "leve".into(),
-            out_width: 0, out_height: 0,
+            job: String::new(),
+            kind: "match".into(),
+            status: String::new(),
+            title: String::new(),
+            video: String::new(),
+            rep: String::new(),
+            duration: 0.0,
+            size: 0,
+            format: "mp4".into(),
+            encode: "copy".into(),
+            crf: 20,
+            created_epoch: 0.0,
+            finished_epoch: 0.0,
+            ending: String::new(),
+            winner: -1,
+            chara_name: Vec::new(),
+            error: String::new(),
+            note: String::new(),
+            rep_name: String::new(),
+            rep_bytes: 0,
+            offline: false,
+            matches: 0,
+            rep_count: 0,
+            reps: Vec::new(),
+            folder: String::new(),
+            profile: "leve".into(),
+            out_width: 0,
+            out_height: 0,
         }
     }
 }
@@ -104,8 +124,13 @@ mod tests {
     #[test]
     fn settings_normalization_matches_legacy_controller_bounds() {
         let mut settings = RecorderSettings {
-            format: "avi".into(), encode: "other".into(), crf: 99, tail_sec: 90,
-            quality: "unknown".into(), fps: 24, language: "PT_br".into(),
+            format: "avi".into(),
+            encode: "other".into(),
+            crf: 99,
+            tail_sec: 90,
+            quality: "unknown".into(),
+            fps: 24,
+            language: "PT_br".into(),
             ..RecorderSettings::default()
         };
         settings.normalize();
@@ -121,21 +146,52 @@ mod tests {
     #[test]
     fn history_filters_incomplete_and_test_jobs_then_sorts_newest_first() {
         let entries = vec![
-            HistoryEntry { job: "old".into(), status: "ok".into(), created_epoch: 1.0, ..Default::default() },
-            HistoryEntry { job: "test".into(), kind: "test".into(), status: "ok".into(), created_epoch: 9.0, ..Default::default() },
-            HistoryEntry { job: "active".into(), status: "recording".into(), created_epoch: 10.0, ..Default::default() },
-            HistoryEntry { job: "new".into(), status: "partial".into(), created_epoch: 5.0, ..Default::default() },
+            HistoryEntry {
+                job: "old".into(),
+                status: "ok".into(),
+                created_epoch: 1.0,
+                ..Default::default()
+            },
+            HistoryEntry {
+                job: "test".into(),
+                kind: "test".into(),
+                status: "ok".into(),
+                created_epoch: 9.0,
+                ..Default::default()
+            },
+            HistoryEntry {
+                job: "active".into(),
+                status: "recording".into(),
+                created_epoch: 10.0,
+                ..Default::default()
+            },
+            HistoryEntry {
+                job: "new".into(),
+                status: "partial".into(),
+                created_epoch: 5.0,
+                ..Default::default()
+            },
         ];
         let history = bounded_history(entries);
-        assert_eq!(history.iter().map(|entry| entry.job.as_str()).collect::<Vec<_>>(), ["new", "old"]);
+        assert_eq!(
+            history
+                .iter()
+                .map(|entry| entry.job.as_str())
+                .collect::<Vec<_>>(),
+            ["new", "old"]
+        );
     }
 
     #[test]
     fn history_is_capped_at_forty_entries() {
-        let entries = (0..45).map(|index| HistoryEntry {
-            job: format!("job-{index}"), status: "ok".into(),
-            created_epoch: index as f64, ..Default::default()
-        }).collect();
+        let entries = (0..45)
+            .map(|index| HistoryEntry {
+                job: format!("job-{index}"),
+                status: "ok".into(),
+                created_epoch: index as f64,
+                ..Default::default()
+            })
+            .collect();
         let history = bounded_history(entries);
         assert_eq!(history.len(), MAX_HISTORY_ENTRIES);
         assert_eq!(history[0].job, "job-44");
@@ -145,8 +201,12 @@ mod tests {
     #[test]
     fn history_json_keeps_the_existing_field_names() {
         let entry = HistoryEntry {
-            job: "series-a".into(), status: "ok".into(), created_epoch: 100.0,
-            rep_name: "round.rep".into(), out_width: 1280, out_height: 720,
+            job: "series-a".into(),
+            status: "ok".into(),
+            created_epoch: 100.0,
+            rep_name: "round.rep".into(),
+            out_width: 1280,
+            out_height: 720,
             ..Default::default()
         };
         let value = serde_json::to_value(entry).expect("history entry serializes");
