@@ -133,7 +133,7 @@ impl RecorderSession {
                 }
                 let index = event.payload.match_index.unwrap_or(self.match_index);
                 self.match_index = self.match_index.max(index);
-                self.matches_ended = self.matches_ended.saturating_add(1);
+                self.matches_ended = self.matches_ended.max(index);
                 self.match_active = false;
                 Ok(ApplyOutcome::MatchEnded { match_index: index })
             }
@@ -274,6 +274,29 @@ mod tests {
             }
         );
         assert_eq!(session.phase, SessionPhase::Idle);
+    }
+
+    #[test]
+    fn ended_count_tracks_match_index_not_event_count() {
+        let mut session = RecorderSession::default();
+        let prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
+        let ended = event(
+            2,
+            IpcEventKind::Ended,
+            "series-a",
+            EventPayload {
+                match_index: Some(3),
+                ..Default::default()
+            },
+        );
+        session.apply(&prepare, 1_000).unwrap();
+        session.apply(&ended, 1_000).unwrap();
+        assert_eq!(session.matches_ended, 3);
     }
 
     #[test]
