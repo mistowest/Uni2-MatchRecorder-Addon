@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-and-release:
-    name: Build Win32 x86 add-on and publish assets
+    name: Build and package Win32 x86 add-on
     runs-on: ubuntu-22.04
     timeout-minutes: 360
 
@@ -76,11 +76,8 @@ jobs:
       - name: Build pinned FFmpeg and x264 dependencies
         run: make deps JOBS=2
 
-      - name: Build complete release asset set
-        run: make release JOBS=2
-
-      - name: Compile native test tools
-        run: make test-tools JOBS=2
+      - name: Package add-on only
+        run: make package JOBS=2
 
       - name: Verify DLL architecture and exports
         shell: bash
@@ -94,11 +91,7 @@ jobs:
           grep -q 'UNI2_AddonInit' /tmp/dll-exports.txt
           grep -q 'UNI2_AddonShutdown' /tmp/dll-exports.txt
           test -s "dist/MatchRecorder-${{ steps.version.outputs.value }}.zip"
-          test -s "dist/MatchRecorder-${{ steps.version.outputs.value }}-win32-deps.zip"
-          test -s "dist/ffmpeg-7.1.1.tar.xz"
-          test -s "dist/x264-c24e06c2e184345ceb33eb20a15d1024d9fd3497.tar.gz"
           (cd dist && sha256sum -c "MatchRecorder-${{ steps.version.outputs.value }}.zip.sha256")
-          (cd dist && sha256sum -c "MatchRecorder-${{ steps.version.outputs.value }}-win32-deps.zip.sha256")
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -111,7 +104,3 @@ jobs:
           files: |
             dist/MatchRecorder-${{ steps.version.outputs.value }}.zip
             dist/MatchRecorder-${{ steps.version.outputs.value }}.zip.sha256
-            dist/MatchRecorder-${{ steps.version.outputs.value }}-win32-deps.zip
-            dist/MatchRecorder-${{ steps.version.outputs.value }}-win32-deps.zip.sha256
-            dist/ffmpeg-7.1.1.tar.xz
-            dist/x264-c24e06c2e184345ceb33eb20a15d1024d9fd3497.tar.gz
