@@ -5,7 +5,6 @@
 //! the field order and C representation mirror native/include/AddonApi.h.
 
 use std::ffi::c_char;
-use std::ffi::c_void;
 
 pub const UNI2_ADDON_API_VERSION: u32 = 7;
 

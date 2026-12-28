@@ -10,6 +10,9 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use abi::{Uni2AddonHost, UNI2_ADDON_API_VERSION};
 
+pub const CORE_IPC_PROTOCOL_VERSION: u32 =
+    match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
+
 static HOST: AtomicPtr<Uni2AddonHost> = AtomicPtr::new(ptr::null_mut());
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
@@ -95,7 +98,8 @@ mod tests {
     }
 
     #[test]
-    fn api_version_matches_the_upstream_header() {
+    fn api_versions_match_the_protocol_contract() {
         assert_eq!(UNI2_ADDON_API_VERSION, 7);
+        assert_eq!(CORE_IPC_PROTOCOL_VERSION, 1);
     }
 }
