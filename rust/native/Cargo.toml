@@ -11,3 +11,4 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 match-recorder-core = { path = ".." }
+serde_json.workspace = true

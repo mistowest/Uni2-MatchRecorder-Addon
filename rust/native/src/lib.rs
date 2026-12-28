@@ -1,26 +1,30 @@
-//! Minimal native adapter entry points. Media capture is intentionally not
-//! initialized until the ABI and lifecycle integration have dedicated tests.
+//! Native Rust adapter for UNI2 Improvement Mod API v7.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod abi;
+mod ipc;
 
+use std::ffi::{c_char, CStr};
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 use abi::{Uni2AddonHost, UNI2_ADDON_API_VERSION};
 
-pub const CORE_IPC_PROTOCOL_VERSION: u32 = match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
+pub const CORE_IPC_PROTOCOL_VERSION: u32 =
+    match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
 
 static HOST: AtomicPtr<Uni2AddonHost> = AtomicPtr::new(ptr::null_mut());
 static INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 const LOG_INFO: i32 = 0;
+const LOG_ERROR: i32 = 2;
 
 unsafe fn log(host: &Uni2AddonHost, level: i32, message: &'static [u8]) {
     if let Some(callback) = host.log {
         unsafe {
-            callback(level, message.as_ptr().cast::<std::ffi::c_char>());
+            callback(level, message.as_ptr().cast::<c_char>());
         }
     }
 }
@@ -28,14 +32,15 @@ unsafe fn log(host: &Uni2AddonHost, level: i32, message: &'static [u8]) {
 /// Entry point required by UNI2 Improvement Mod (API v7).
 ///
 /// # Safety
-/// The host must provide a readable API-v7 structure for the duration of the
-/// call. The mod owns the structure and its callback implementations.
+/// The host and add-on directory pointers must reference valid NUL-terminated
+/// data for the duration of this call. The host structure remains owned by the
+/// mod and valid until the matching shutdown callback.
 #[no_mangle]
 pub unsafe extern "system" fn UNI2_AddonInit(
     host: *const Uni2AddonHost,
-    _addon_dir: *const std::ffi::c_char,
+    addon_dir: *const c_char,
 ) -> bool {
-    if host.is_null() {
+    if host.is_null() || addon_dir.is_null() {
         return false;
     }
 
@@ -48,15 +53,31 @@ pub unsafe extern "system" fn UNI2_AddonInit(
         return true;
     }
 
+    let addon_dir = unsafe { CStr::from_ptr(addon_dir) };
+    let addon_dir = PathBuf::from(addon_dir.to_string_lossy().into_owned());
     HOST.store(
         host as *const Uni2AddonHost as *mut Uni2AddonHost,
         Ordering::Release,
     );
+
+    if ipc::start(addon_dir).is_err() {
+        INITIALIZED.store(false, Ordering::Release);
+        HOST.store(ptr::null_mut(), Ordering::Release);
+        unsafe {
+            log(
+                host,
+                LOG_ERROR,
+                b"Match Recorder Rust IPC worker failed to start\0",
+            );
+        }
+        return false;
+    }
+
     unsafe {
         log(
             host,
             LOG_INFO,
-            b"Match Recorder Rust core initialized (API v7; capture adapter pending)\0",
+            b"Match Recorder Rust host initialized (API v7, Lua IPC v1)\0",
         );
     }
     true
@@ -65,19 +86,19 @@ pub unsafe extern "system" fn UNI2_AddonInit(
 /// Shutdown entry point required by UNI2 Improvement Mod.
 ///
 /// # Safety
-/// The host pointer is valid until the mod invokes this function during add-on
-/// shutdown. The callback is not retained after this call returns.
+/// The host pointer remains valid until this function returns.
 #[no_mangle]
 pub unsafe extern "system" fn UNI2_AddonShutdown() {
     if !INITIALIZED.swap(false, Ordering::AcqRel) {
         return;
     }
 
+    ipc::stop();
     let host = HOST.swap(ptr::null_mut(), Ordering::AcqRel);
     if !host.is_null() {
         let host = unsafe { &*host };
         unsafe {
-            log(host, LOG_INFO, b"Match Recorder Rust core shutdown\0");
+            log(host, LOG_INFO, b"Match Recorder Rust host shutdown\0");
         }
     }
 }
