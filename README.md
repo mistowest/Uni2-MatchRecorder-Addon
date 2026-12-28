@@ -49,7 +49,7 @@ Example match recorded with Match Recorder — **Misto-West (KAG)** vs **-Twiste
   changing or moving the original replays or `REP-DATA`.
 - Background finalization without freezing the game; temporary `.part` files + atomic rename.
 - History of the last 40 recordings, recovery of interrupted recordings and unpaired `MR-` replays.
-- **F1 UI** (Recording, Settings and History tabs) styled after Rank Wars + a fixed central **REC**
+- **F1 UI** with **Recording** and **Settings** tabs, styled after Rank Wars; recent recordings are shown inside the Recording tab, alongside a fixed central **REC**
   icon above the GRD during matches, with a show/hide option.
 - **Localization**: English is the default language; **Português (Brasil)** and **Español** can be
   selected in F1 → Settings → Language. The choice is saved in `ModSettings.ini` (`Language`) and
@@ -125,7 +125,7 @@ instructions, tests and release steps are in [docs/BUILD.md](docs/BUILD.md).
 | Output folder | `~/Videos/UNI2-Recordings` | On Windows: `%USERPROFILE%\Videos\UNI2-Recordings`. Accepts a custom path, `~/...` and a Unix path under Wine |
 | Language | English | **English**, **Português (Brasil)** or **Español** — applies to the add-on UI/HUD and native messages |
 
-Settings are stored in the mod's `Config/Mod.ini` / `ModSettings.ini`, section `[MatchRecorder]`
+Settings are stored in the mod's `ModSettings.ini`, section `[MatchRecorder]`
 (`Enabled`, `Hud`, `Quality`, `Fps`, `Format`, `Encode`, `Crf`, `OutputDir`, `Language`).
 
 ### Output
