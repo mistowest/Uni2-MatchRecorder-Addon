@@ -85,8 +85,11 @@ jobs:
       - name: Verify DLL architecture and exports
         shell: bash
         run: |
+          set -euo pipefail
           DLL=build/MatchRecorderCore.dll
-          "$TC/i686-w64-mingw32-objdump" -f "$DLL" | grep -E 'architecture: i386|pei-i386'
+          test -s "$DLL"
+          file "$DLL"
+          file "$DLL" | grep -qiE 'PE32.*Intel 80386'
           "$TC/i686-w64-mingw32-objdump" -p "$DLL" > /tmp/dll-exports.txt
           grep -q 'UNI2_AddonInit' /tmp/dll-exports.txt
           grep -q 'UNI2_AddonShutdown' /tmp/dll-exports.txt
