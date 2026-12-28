@@ -341,7 +341,7 @@ fn project_jobs(jobs: &JobRegistry) -> Vec<JobSummary> {
     jobs.latest(12)
         .iter()
         .map(|managed| {
-            let entry: &HistoryEntry = &managed.entry;
+            let entry: &HistoryEntry = managed;
             JobSummary {
                 job: entry.job.clone(),
                 kind: entry.kind.clone(),
@@ -701,7 +701,7 @@ mod tests {
 
         let mut restored = JobRegistry::default();
         let restored_snapshot = load_history(&history_path, &mut restored);
-        assert_eq!(restored.latest(1)[0].entry.job, "finished-series");
+        assert_eq!(restored.latest(1)[0].job, "finished-series");
         assert_eq!(restored.history().len(), 1);
         assert_eq!(restored_snapshot, snapshot);
 
@@ -859,7 +859,7 @@ mod tests {
             10_000,
         )
         .expect("ended events are observed after the normal age window");
-        assert_eq!(jobs.latest(1)[0].entry.matches, 1);
+        assert_eq!(jobs.latest(1)[0].matches, 1);
 
         assert_eq!(session.last_event_id, 2);
         assert_eq!(session.matches_ended, 1);
