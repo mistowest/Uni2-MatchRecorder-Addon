@@ -10,6 +10,8 @@ pub const UNI2_ADDON_API_VERSION: u32 = 7;
 
 pub type OpaqueHostFn = unsafe extern "system" fn();
 pub type HostLogFn = unsafe extern "system" fn(level: i32, message: *const c_char);
+pub type HostGetReplayFolderFn =
+    unsafe extern "system" fn(out_buf: *mut c_char, out_size: usize) -> bool;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -85,7 +87,7 @@ pub struct Uni2AddonHost {
 
     pub get_local_steam_id: Option<OpaqueHostFn>,
     pub set_rich_presence_note: Option<OpaqueHostFn>,
-    pub get_replay_folder: Option<OpaqueHostFn>,
+    pub get_replay_folder: Option<HostGetReplayFolderFn>,
     pub save_replay_record: Option<OpaqueHostFn>,
 
     pub config_get_string: Option<OpaqueHostFn>,

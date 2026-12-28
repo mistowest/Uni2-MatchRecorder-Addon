@@ -121,7 +121,7 @@ impl HistoryEntry {
     pub fn from_legacy_json(value: &Value) -> Option<Self> {
         let object = value.as_object()?;
         let job = get_string(object, "job", "");
-        if job.trim().is_empty() {
+        if job.is_empty() {
             return None;
         }
         let kind = {
@@ -203,7 +203,11 @@ fn get_f64(object: &serde_json::Map<String, Value>, key: &str, fallback: f64) ->
 }
 
 fn get_bool(object: &serde_json::Map<String, Value>, key: &str, fallback: bool) -> bool {
-    object.get(key).and_then(Value::as_bool).unwrap_or(fallback)
+    match object.get(key) {
+        Some(Value::Bool(value)) => *value,
+        Some(Value::Number(number)) => number.as_f64().is_some_and(|value| value != 0.0),
+        _ => fallback,
+    }
 }
 
 /// Load legacy-compatible completed entries into the registry.
@@ -269,10 +273,23 @@ pub fn write_bytes_atomic(path: &Path, content: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent"))?;
     fs::create_dir_all(parent)?;
     let temp = temp_path(path, ".tmp");
-    fs::write(&temp, content)?;
-    if let Err(error) = fs::rename(&temp, path) {
+    if let Err(error) = fs::write(&temp, content) {
         let _ = fs::remove_file(&temp);
         return Err(error);
+    }
+    if let Err(first) = fs::rename(&temp, path) {
+        // Windows/Wine can refuse replacing an existing destination; mirror
+        // the legacy MoveFileEx fallback by removing and retrying once.
+        if path.exists() {
+            let _ = fs::remove_file(path);
+            if fs::rename(&temp, path).is_ok() {
+                return Ok(());
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(first);
+        }
+        let _ = fs::remove_file(&temp);
+        return Err(first);
     }
     Ok(())
 }
@@ -302,17 +319,14 @@ pub fn parse_settings_value(raw: &Value, fallback: &RecorderSettings) -> Recorde
             .unwrap_or_else(|| current.to_owned())
     };
     let bool_field = |key: &str, current: bool| -> bool {
-        object.get(key).and_then(Value::as_bool).unwrap_or(current)
+        match object.get(key) {
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Number(number)) => number.as_f64().is_some_and(|n| n != 0.0),
+            _ => current,
+        }
     };
     let number_field = |key: &str, current: f64| -> f64 {
-        object
-            .get(key)
-            .and_then(|value| match value {
-                Value::Number(number) => number.as_f64(),
-                Value::String(text) => text.trim().parse::<f64>().ok(),
-                _ => None,
-            })
-            .unwrap_or(current)
+        object.get(key).and_then(Value::as_f64).unwrap_or(current)
     };
 
     let mut result = fallback.clone();
@@ -322,9 +336,9 @@ pub fn parse_settings_value(raw: &Value, fallback: &RecorderSettings) -> Recorde
     let encode = string_field("encode", &fallback.encode);
     result.encode = if encode == "encode" { "encode" } else { "copy" }.into();
     let crf = number_field("crf", f64::from(fallback.crf));
-    result.crf = crf.round().clamp(14.0, 32.0) as u8;
+    result.crf = (crf as i32).clamp(14, 32) as u8;
     let tail = number_field("tail_sec", f64::from(fallback.tail_sec));
-    result.tail_sec = tail.round().clamp(0.0, 30.0) as u8;
+    result.tail_sec = (tail as i32).clamp(0, 30) as u8;
     result.output_dir = string_field("output_dir", &fallback.output_dir);
     result.hud = bool_field("hud", fallback.hud);
     let quality = string_field("quality", &fallback.quality);
@@ -333,7 +347,7 @@ pub fn parse_settings_value(raw: &Value, fallback: &RecorderSettings) -> Recorde
         _ => "leve".into(),
     };
     let fps = number_field("fps", f64::from(fallback.fps));
-    result.fps = if fps.round() as i32 == 30 { 30 } else { 60 };
+    result.fps = if fps as i32 == 30 { 30 } else { 60 };
     let language = string_field("language", &fallback.language);
     result.language = normalize_language(&language).into();
     result

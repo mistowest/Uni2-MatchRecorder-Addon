@@ -75,6 +75,12 @@ impl JobRegistry {
             .find(|managed| managed.entry.job == job && managed.entry.kind == kind)
     }
 
+    pub fn remove_by_uid(&mut self, uid: &str) -> bool {
+        let before = self.jobs.len();
+        self.jobs.retain(|managed| managed.uid != uid);
+        self.jobs.len() != before
+    }
+
     pub fn entries(&self) -> &[ManagedJob] {
         &self.jobs
     }

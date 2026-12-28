@@ -1,6 +1,11 @@
 //! JSON response model consumed by addon/main.lua (IPC protocol v1).
+//!
+//! Field shapes mirror EntryToJson/BuildHostJson in native/src/controller.cpp:
+//! jobs use empty strings (not null) for absent paths and keep `chara_name`
+//! as the original JSON array.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -8,19 +13,19 @@ pub struct HostState {
     pub proto: u32,
     pub host_pid: u32,
     pub host_version: String,
-    pub updated_epoch: u64,
+    pub updated_epoch: f64,
     pub updated_mono: f64,
     pub lua_session: String,
-    pub ack_event: u64,
-    pub cmd_seq: u64,
+    pub ack_event: i64,
+    pub cmd_seq: i64,
     pub cmd_result: Option<CommandResult>,
     pub state: String,
     pub status_text: String,
     pub detail: String,
     pub active_job: Option<String>,
     pub capture_elapsed: f64,
-    pub active_matches: u32,
-    pub active_reps: u32,
+    pub active_matches: i32,
+    pub active_reps: i32,
     pub active_offline: bool,
     pub output_dir: String,
     pub jobs: Vec<JobSummary>,
@@ -34,7 +39,7 @@ impl Default for HostState {
             proto: 1,
             host_pid: 0,
             host_version: String::new(),
-            updated_epoch: 0,
+            updated_epoch: 0.0,
             updated_mono: 0.0,
             lua_session: String::new(),
             ack_event: 0,
@@ -59,10 +64,10 @@ impl Default for HostState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CommandResult {
-    pub seq: u64,
+    pub seq: i64,
     pub ok: bool,
     pub message: String,
-    pub at: u64,
+    pub at: f64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -76,6 +81,8 @@ pub struct HostConfig {
     pub encoder: String,
 }
 
+/// Job row as emitted by EntryToJson (legacy history entry shape plus UID-less
+/// fields visible to Lua).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct JobSummary {
@@ -83,44 +90,30 @@ pub struct JobSummary {
     pub kind: String,
     pub status: String,
     pub title: String,
-    pub video: Option<String>,
-    pub rep: Option<String>,
-    pub folder: String,
+    pub video: String,
+    pub rep: String,
     pub duration: f64,
-    pub size: u64,
+    pub size: i64,
     pub format: String,
     pub encode: String,
-    pub crf: u8,
-    pub created_epoch: u64,
-    pub finished_epoch: u64,
+    pub crf: i32,
+    pub created_epoch: f64,
+    pub finished_epoch: f64,
     pub ending: String,
     pub winner: i32,
-    pub chara_name: String,
+    pub chara_name: Vec<Value>,
     pub error: String,
     pub note: String,
     pub rep_name: String,
-    pub rep_bytes: u64,
+    pub rep_bytes: i64,
     pub offline: bool,
-    pub matches: u32,
-    pub rep_count: u32,
-    pub reps: Vec<ReplaySummary>,
+    pub matches: i32,
+    pub rep_count: i32,
+    pub reps: Vec<Value>,
+    pub folder: String,
     pub profile: String,
-    pub out_width: u32,
-    pub out_height: u32,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ReplaySummary {
-    pub name: String,
-    pub path: String,
-    pub rep_name: String,
-    pub match_index: u32,
-    pub ending: String,
-    pub winner: i32,
-    pub chara_name: String,
-    pub rep_bytes: u64,
-    pub offline: bool,
+    pub out_width: i32,
+    pub out_height: i32,
 }
 
 #[cfg(test)]
@@ -132,12 +125,12 @@ mod tests {
         let json = r#"{
             "proto":1,
             "host_pid":1234,
-            "host_version":"0.1.0",
-            "updated_epoch":1700000000,
+            "host_version":"1.3.0",
+            "updated_epoch":1700000000.5,
             "lua_session":"123-abc",
             "ack_event":8,
             "cmd_seq":2,
-            "cmd_result":{"seq":2,"ok":true,"message":"Folder opened","at":1700000000},
+            "cmd_result":{"seq":2,"ok":true,"message":"Folder opened","at":1700000000.5},
             "state":"capturing",
             "status_text":"Recording online series",
             "detail":"Match 2 - 1 replay(s)",
@@ -152,9 +145,13 @@ mod tests {
                 "kind":"match",
                 "status":"recording",
                 "folder":"/tmp/series-a",
+                "title":"series-a",
+                "video":"",
+                "rep":"",
+                "chara_name":["Enkidu","Wagner"],
                 "matches":2,
                 "rep_count":1,
-                "reps":[{"name":"match.rep","path":"/tmp/series-a/match.rep","match_index":1}]
+                "reps":[{"name":"match.rep","path":"/tmp/series-a/match.rep","rep_name":"match.rep","match_index":1,"chara_name":["Enkidu","Wagner"]}]
             }],
             "last_error":"",
             "host_config":{
@@ -162,18 +159,23 @@ mod tests {
                 "offset":"0,0",
                 "audio":"WASAPI process loopback (game only)",
                 "audio_only_game":true,
-                "audio_fallback":"",
-                "encoder":"internal"
+                "audio_fallback":"default device loopback",
+                "encoder":"internal libx264"
             }
         }"#;
 
         let host: HostState = serde_json::from_str(json).expect("valid host IPC payload");
         assert_eq!(host.ack_event, 8);
         assert_eq!(host.cmd_result.as_ref().unwrap().seq, 2);
-        assert_eq!(host.jobs[0].reps[0].match_index, 1);
+        assert_eq!(host.jobs[0].reps[0]["match_index"], 1);
+        assert_eq!(host.jobs[0].chara_name[0], "Enkidu");
+        assert_eq!(host.jobs[0].video, "");
         assert!(host.host_config.audio_only_game);
 
         let encoded = serde_json::to_string(&host).expect("host payload serializes");
+        let value: Value = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(value["cmd_result"]["at"], 1700000000.5);
+        assert!(value["jobs"][0]["chara_name"].is_array());
         let decoded: HostState = serde_json::from_str(&encoded).expect("host payload round trips");
         assert_eq!(decoded, host);
     }

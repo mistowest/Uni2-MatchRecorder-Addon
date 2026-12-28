@@ -9,8 +9,10 @@ use std::fs;
 use std::io;
 use std::os::raw::{c_char, c_void};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::history::write_bytes_atomic;
 
@@ -48,8 +50,8 @@ impl PlatformEnv {
         home_dir: PathBuf,
         videos_dir: PathBuf,
     ) -> Self {
-        let ipc_dir = addon_dir.join("ipc");
-        let work_dir = addon_dir.join("work");
+        let ipc_dir = join_path(&addon_dir, "ipc");
+        let work_dir = join_path(&addon_dir, "work");
         Self {
             is_wine,
             wine_home,
@@ -63,19 +65,19 @@ impl PlatformEnv {
     }
 
     pub fn state_path(&self) -> PathBuf {
-        self.ipc_dir.join("state.json")
+        join_path(&self.ipc_dir, "state.json")
     }
 
     pub fn host_path(&self) -> PathBuf {
-        self.ipc_dir.join("host.json")
+        join_path(&self.ipc_dir, "host.json")
     }
 
     pub fn history_path(&self) -> PathBuf {
-        self.work_dir.join("history.json")
+        join_path(&self.work_dir, "history.json")
     }
 
     pub fn log_path(&self) -> PathBuf {
-        self.work_dir.join("native.log")
+        join_path(&self.work_dir, "native.log")
     }
 
     pub fn default_output_dir(&self) -> PathBuf {
@@ -100,11 +102,16 @@ impl PlatformEnv {
             return PathBuf::from(self.internal_wine_string(trimmed));
         }
         let expanded = expand_home(trimmed, &self.home_dir);
-        let path = PathBuf::from(expanded);
-        if path.is_absolute() {
+        let path = PathBuf::from(&expanded);
+        let absolute = if cfg!(windows) {
+            is_windows_absolute(&expanded)
+        } else {
+            path.is_absolute()
+        };
+        if absolute {
             path
         } else {
-            self.home_dir.join(path)
+            join_path(&self.home_dir, &path.to_string_lossy())
         }
     }
 
@@ -265,23 +272,19 @@ fn is_windows_absolute(text: &str) -> bool {
 
 fn is_wine_z_path(text: &str) -> bool {
     let bytes = text.as_bytes();
-    bytes.len() >= 3
-        && matches!(bytes[0], b'Z' | b'z')
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
+    bytes.len() >= 3 && matches!(bytes[0], b'Z' | b'z') && bytes[1] == b':' && bytes[2] == b'\\'
 }
 
-fn trim_trailing_separators(mut path: PathBuf) -> PathBuf {
+fn trim_trailing_separators(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
-    if text.len() <= 3 {
+    let mut bytes = text.as_bytes();
+    while bytes.len() > 3 && matches!(bytes[bytes.len() - 1], b'\\' | b'/') {
+        bytes = &bytes[..bytes.len() - 1];
+    }
+    if bytes.len() == text.len() {
         return path;
     }
-    let trimmed = text.trim_end_matches(['\\', '/']);
-    if trimmed.is_empty() {
-        return path;
-    }
-    path = PathBuf::from(trimmed);
-    path
+    PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
 }
 
 pub fn ensure_dir(path: &Path) -> bool {
@@ -354,10 +357,15 @@ pub fn copy_file_atomic(src: &Path, dst: &Path) -> io::Result<()> {
     let temp = crate::history::temp_path(dst, "part");
     fs::copy(src, &temp)?;
     if let Err(error) = fs::rename(&temp, dst) {
-        let _ = fs::remove_file(&temp);
-        // Retry replacing an existing destination.
-        let _ = fs::remove_file(dst);
-        fs::rename(&temp, dst).map_err(|_| error)?;
+        // Windows/Wine reject replacing an existing destination with rename.
+        if dst.exists() && fs::remove_file(dst).is_err() {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+        if let Err(retry) = fs::rename(&temp, dst) {
+            let _ = fs::remove_file(&temp);
+            return Err(if dst.exists() { retry } else { error });
+        }
     }
     Ok(())
 }
@@ -418,7 +426,7 @@ pub fn cleanup_stale_parts(output_dir: &Path) {
     }
     let clean_dir = |dir: &Path| {
         for name in list_files(dir, ".*.part.*") {
-            delete_file_quiet(&dir.join(name));
+            delete_file_quiet(&join_path(dir, &name));
         }
     };
     clean_dir(output_dir);
@@ -455,18 +463,11 @@ pub fn sanitize_stem(stem: &str) -> String {
     while out.ends_with(' ') || out.ends_with('.') {
         out.pop();
     }
-    if out.len() > 160 {
-        out.truncate(160);
-        while out
-            .as_bytes()
-            .last()
-            .is_some_and(|byte| byte & 0xC0 == 0x80)
-        {
-            out.pop();
-        }
-        while out.ends_with(' ') || out.ends_with('.') {
-            out.pop();
-        }
+    while out.len() > 160 {
+        out.pop();
+    }
+    while out.ends_with(' ') || out.ends_with('.') {
+        out.pop();
     }
     if out.is_empty() {
         out.push_str("UNI2_recording");
@@ -486,22 +487,61 @@ pub fn sanitize_job_key(job_id: &str) -> String {
     key
 }
 
-fn stem_name(name: &str) -> &str {
+/// Base name using both Windows and Unix separators (matches util.cpp BaseName).
+pub fn base_name(path: &Path) -> String {
+    base_name_text(&path.to_string_lossy())
+}
+
+pub fn base_name_text(path: &str) -> String {
+    path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned()
+}
+
+/// Directory portion using both separators and preserving drive roots (matches DirName).
+pub fn dir_name(path: &Path) -> PathBuf {
+    dir_name_text(&path.to_string_lossy()).map_or_else(PathBuf::new, PathBuf::from)
+}
+
+pub fn dir_name_text(path: &str) -> Option<String> {
+    let index = path.rfind(['/', '\\'])?;
+    if index == 2 && path.len() > 2 && path.as_bytes()[1] == b':' {
+        return Some(path[..3].to_owned());
+    }
+    Some(path[..index].to_owned())
+}
+
+/// Join a path using the separator style already present in the parent.
+pub fn join_path(parent: &Path, child: &str) -> PathBuf {
+    let base = parent.to_string_lossy();
+    if base.is_empty() {
+        return PathBuf::from(child);
+    }
+    if child.is_empty() {
+        return parent.to_path_buf();
+    }
+    let sep = if (!base.contains('/') && base.contains('\\')) || cfg!(windows) {
+        '\\'
+    } else {
+        '/'
+    };
+    let mut out = base.into_owned();
+    if !out.ends_with('/') && !out.ends_with('\\') {
+        out.push(sep);
+    }
+    match child.strip_prefix(['/', '\\']) {
+        Some(rest) => {
+            out.push_str(rest);
+        }
+        None => out.push_str(child),
+    }
+    PathBuf::from(out)
+}
+
+pub fn stem_name(name: &str) -> &str {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
     match base.rfind('.') {
         Some(index) if index > 0 => &base[..index],
         _ => base,
     }
-}
-
-pub fn base_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
-pub fn dir_name(path: &Path) -> PathBuf {
-    path.parent().map(Path::to_path_buf).unwrap_or_default()
 }
 
 pub fn unique_dir_path(parent: &Path, stem: &str) -> PathBuf {
@@ -512,8 +552,8 @@ pub fn unique_dir_path(parent: &Path, stem: &str) -> PathBuf {
         } else {
             format!("{clean}_{index}")
         };
-        let path = parent.join(&name);
-        if !path.exists() {
+        let path = join_path(parent, &name);
+        if !is_dir(&path) && !file_exists(&path) {
             return path;
         }
     }
@@ -521,26 +561,30 @@ pub fn unique_dir_path(parent: &Path, stem: &str) -> PathBuf {
         "{clean}_{}",
         local_time_stamp(unix_epoch_seconds_i64(), "%Y%m%d-%H%M%S")
     );
-    parent.join(fallback)
+    join_path(parent, &fallback)
 }
 
 pub fn unique_file_path(dir: &Path, file_name: &str) -> PathBuf {
-    let candidate = dir.join(file_name);
+    let candidate = join_path(dir, file_name);
     if !file_exists(&candidate) {
         return candidate;
     }
-    let stem = stem_name(file_name);
-    let ext = &file_name[stem.len()..];
+    let base = base_name_text(file_name);
+    let stem = stem_name(&base);
+    let ext = &base[stem.len()..];
     for index in 2..=999 {
-        let candidate = dir.join(format!("{stem}_{index}{ext}"));
+        let candidate = join_path(dir, &format!("{stem}_{index}{ext}"));
         if !file_exists(&candidate) {
             return candidate;
         }
     }
-    dir.join(format!(
-        "{stem}_{}{ext}",
-        local_time_stamp(unix_epoch_seconds_i64(), "%H%M%S")
-    ))
+    join_path(
+        dir,
+        &format!(
+            "{stem}_{}{ext}",
+            local_time_stamp(unix_epoch_seconds_i64(), "%H%M%S")
+        ),
+    )
 }
 
 pub fn unique_output_base(out_dir: &Path, stem: &str, format: &str) -> String {
@@ -550,8 +594,8 @@ pub fn unique_output_base(out_dir: &Path, stem: &str, format: &str) -> String {
         } else {
             format!("{stem}_{index}")
         };
-        let video = out_dir.join(format!("{candidate}.{format}"));
-        let rep = out_dir.join(format!("{candidate}.rep"));
+        let video = join_path(out_dir, &format!("{candidate}.{format}"));
+        let rep = join_path(out_dir, &format!("{candidate}.rep"));
         if !file_exists(&video) && !file_exists(&rep) {
             return candidate;
         }
@@ -596,8 +640,7 @@ pub fn extract_mr_job_id(file_name: &str) -> Option<String> {
 }
 
 pub fn replay_stem(rep_name: &str) -> String {
-    let base = base_name(Path::new(rep_name));
-    stem_name(&base).to_owned()
+    stem_name(rep_name).to_owned()
 }
 
 pub fn replace_raw_suffix(name: &str) -> String {
@@ -622,10 +665,14 @@ pub fn unix_epoch_ms() -> i64 {
 }
 
 pub fn now_unix_double() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
+    unix_epoch_ms() as f64 / 1000.0
+}
+
+/// Monotonic seconds with an arbitrary origin (matches NowSteadySeconds usage).
+pub fn now_steady_seconds() -> f64 {
+    use std::sync::OnceLock;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64()
 }
 
 pub fn local_time_stamp(unix_seconds: i64, format: &str) -> String {
@@ -658,6 +705,117 @@ pub fn local_time_stamp(unix_seconds: i64, format: &str) -> String {
         return String::new();
     }
     String::from_utf8_lossy(&buffer[..written]).into_owned()
+}
+
+/// Return the platform error code from the last failed filesystem operation.
+pub fn os_error_code(error: &io::Error) -> u64 {
+    error.raw_os_error().map_or(1, |code| code.max(0) as u64)
+}
+
+/// Ensure a directory exists, preserving the OS error code on failure.
+pub fn ensure_dir_result(path: &Path) -> Result<(), u64> {
+    if path.as_os_str().is_empty() {
+        return Err(1);
+    }
+    if path.is_dir() {
+        return Ok(());
+    }
+    fs::create_dir_all(path).map_err(|error| os_error_code(&error))?;
+    if path.is_dir() {
+        Ok(())
+    } else {
+        Err(1)
+    }
+}
+
+/// Read a regular file up to `max_bytes` (matches ReadTextFile).
+pub fn read_text_file(path: &Path, max_bytes: u64) -> Option<Vec<u8>> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() || metadata.len() > max_bytes {
+        return None;
+    }
+    fs::read(path).ok()
+}
+
+/// Modification stamp used for state.json change detection (size + mtime nanos).
+pub fn file_stamp(path: &Path) -> Option<(u64, i64)> {
+    let metadata = fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    let modified = metadata.modified().ok()?;
+    let nanos = modified
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map_or(0, |duration| duration.as_nanos() as i64);
+    Some((metadata.len(), nanos))
+}
+
+/// Return the OS error code of the last failed `copy_file_atomic` operation as
+/// closely as possible (used for legacy localized error strings).
+pub fn copy_file_atomic_code(src: &Path, dst: &Path) -> Result<(), u64> {
+    copy_file_atomic(src, dst).map_err(|error| os_error_code(&error))
+}
+
+/// Open a folder in the OS file manager after ensuring it exists.
+pub fn shell_open_folder(path: &Path) -> bool {
+    if !ensure_dir(path) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                operation: *const u16,
+                file: *const u16,
+                parameters: *const u16,
+                directory: *const u16,
+                show: i32,
+            ) -> *mut c_void;
+        }
+        let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
+        let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                operation.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        (result as isize) > 32
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .is_ok()
+    }
+}
+
+pub fn current_thread_id() -> u32 {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentThreadId() -> u32;
+        }
+        unsafe { GetCurrentThreadId() }
+    }
+    #[cfg(not(windows))]
+    {
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        thread_local! {
+            static ID: u32 = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        ID.with(|id| *id)
+    }
 }
 
 #[cfg(test)]

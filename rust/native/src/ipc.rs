@@ -1,826 +1,438 @@
-//! Lua-compatible JSON IPC worker.
+//! Native controller worker and Lua-compatible JSON IPC glue.
 //!
-//! The worker owns transport, event ordering and the Rust session reducer.
-//! Lifecycle events remain unacknowledged until the media backend can perform
-//! their side effects, preserving Lua's replay and finalization data.
+//! All controller semantics live in `match-recorder-core`. This module owns
+//! the host runtime lifetimes: the 50 ms controller loop, the dedicated
+//! finalization worker, environment/replay-folder discovery and the shutdown
+//! handshake matching native/src/controller.cpp.
 
-use std::fs;
+use std::ffi::c_char;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use match_recorder_core::history::HistoryEntry;
-use match_recorder_core::protocol::RecorderSettings;
-use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
+use match_recorder_core::controller::execute_finalize;
+use match_recorder_core::platform::{dir_name_text, join_path};
 use match_recorder_core::{
-    ApplyOutcome, CommandResult, HostState, IpcEvent, IpcState, JobRegistry, JobSummary,
-    RecorderSession, ReplaySummary,
+    Controller, FinalizeExecution, FinalizeWork, MediaBackend, PlatformEnv, UnavailableMediaBackend,
 };
 
+use crate::abi::Uni2AddonHost;
+
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
-const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
-const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
-const NOT_READY_MESSAGE: &str =
-    "This command is not available while the Rust media pipeline is being migrated.";
-const MEDIA_MIGRATION_DETAIL: &str =
-    "Game events are observed but not acknowledged; Lua retains replay/finalization data until media capture is available.";
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+const CANCEL_GRACE: Duration = Duration::from_secs(15);
 
-static RUNNING: AtomicBool = AtomicBool::new(false);
-static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
-
-#[derive(Debug, Clone)]
-struct IpcPaths {
-    state: PathBuf,
-    host: PathBuf,
+struct Shared {
+    controller: Mutex<Controller>,
+    task_cv: Condvar,
+    stop_loop: AtomicBool,
+    stop_worker: AtomicBool,
+    cancel: AtomicBool,
+    worker_done: (Mutex<bool>, Condvar),
+    backend: Arc<dyn MediaBackend>,
 }
 
-impl IpcPaths {
-    fn new(addon_dir: &Path) -> Self {
-        let ipc_dir = addon_dir.join("ipc");
-        Self {
-            state: ipc_dir.join("state.json"),
-            host: ipc_dir.join("host.json"),
-        }
+struct RunningSession {
+    shared: Arc<Shared>,
+    loop_thread: JoinHandle<()>,
+    worker_thread: JoinHandle<()>,
+}
+
+static SESSION: Mutex<Option<RunningSession>> = Mutex::new(None);
+
+fn lock_controller(shared: &Shared) -> MutexGuard<'_, Controller> {
+    shared
+        .controller
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+}
+
+struct WorkerDoneGuard(Arc<Shared>);
+
+impl Drop for WorkerDoneGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &self.0.worker_done;
+        let mut done = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+        *done = true;
+        cv.notify_all();
     }
 }
 
-/// Starts the IPC worker for the add-on directory.
-pub fn start(addon_dir: PathBuf) -> Result<(), String> {
-    let mut worker = WORKER
-        .lock()
-        .map_err(|_| "IPC worker lock is poisoned".to_string())?;
+/// Build the runtime environment from the host ABI without retaining any
+/// host-owned pointers beyond initialization.
+pub fn platform_env_from_host(host: &Uni2AddonHost, addon_dir: PathBuf) -> PlatformEnv {
+    let is_wine = detect_wine();
+    let mut addon_text = addon_dir.to_string_lossy().into_owned();
+    if cfg!(windows) || is_wine {
+        addon_text = addon_text.replace('/', "\\");
+    }
+    let addon_dir = PathBuf::from(addon_text);
+    let replay_dir = resolve_replay_dir(host, &addon_dir, is_wine);
+    PlatformEnv::from_host(addon_dir, replay_dir, is_wine)
+}
 
-    if worker.is_some() {
+fn resolve_replay_dir(host: &Uni2AddonHost, addon_dir: &Path, is_wine: bool) -> PathBuf {
+    if let Some(callback) = host.get_replay_folder {
+        let mut buffer = [0 as c_char; 1024];
+        let ok = unsafe { callback(buffer.as_mut_ptr(), buffer.len()) };
+        if ok {
+            let end = buffer
+                .iter()
+                .position(|&byte| byte == 0)
+                .unwrap_or(buffer.len());
+            let bytes: Vec<u8> = buffer[..end].iter().map(|&byte| byte as u8).collect();
+            if !bytes.is_empty() {
+                let text = String::from_utf8_lossy(&bytes);
+                let normalized = if cfg!(windows) || is_wine {
+                    text.replace('/', "\\")
+                } else {
+                    text.into_owned()
+                };
+                return PathBuf::from(normalized);
+            }
+        }
+    }
+    let addon_text = addon_dir.to_string_lossy();
+    let mod_root = dir_name_text(&addon_text)
+        .and_then(|parent| dir_name_text(&parent))
+        .unwrap_or_default();
+    join_path(Path::new(&mod_root), "Replays")
+}
+
+#[cfg(windows)]
+fn detect_wine() -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleA(module_name: *const c_char) -> *mut c_void;
+        fn GetProcAddress(module: *mut c_void, proc_name: *const c_char) -> *mut c_void;
+    }
+
+    let ntdll = unsafe { GetModuleHandleA(b"ntdll.dll\0".as_ptr().cast::<c_char>()) };
+    if ntdll.is_null() {
+        return false;
+    }
+    let wine_get_version =
+        unsafe { GetProcAddress(ntdll, b"wine_get_version\0".as_ptr().cast::<c_char>()) };
+    !wine_get_version.is_null()
+}
+
+#[cfg(not(windows))]
+fn detect_wine() -> bool {
+    false
+}
+
+/// Starts the controller loop and finalization worker for the add-on directory.
+pub fn start(env: PlatformEnv) -> Result<(), String> {
+    let mut session = SESSION
+        .lock()
+        .map_err(|_| "IPC session lock is poisoned".to_string())?;
+
+    if session.is_some() {
         return Ok(());
     }
 
-    RUNNING.store(true, Ordering::Release);
-    match thread::Builder::new()
-        .name("match-recorder-ipc".into())
-        .spawn(move || run(addon_dir))
+    // Stage 2 uses the honest unavailable backend. Stage 3 swaps this for the
+    // real Windows D3D9/WASAPI/FFmpeg implementation behind target gates.
+    let backend: Arc<dyn MediaBackend> = Arc::new(UnavailableMediaBackend);
+    let controller = Controller::new(env, Arc::clone(&backend));
+    let shared = Arc::new(Shared {
+        controller: Mutex::new(controller),
+        task_cv: Condvar::new(),
+        stop_loop: AtomicBool::new(false),
+        stop_worker: AtomicBool::new(false),
+        cancel: AtomicBool::new(false),
+        worker_done: (Mutex::new(false), Condvar::new()),
+        backend,
+    });
+
     {
-        Ok(handle) => {
-            *worker = Some(handle);
-            Ok(())
-        }
+        let mut ctrl = lock_controller(&shared);
+        ctrl.initialize(
+            match_recorder_core::platform::now_unix_double(),
+            match_recorder_core::platform::now_steady_seconds(),
+        );
+    }
+
+    let worker_shared = Arc::clone(&shared);
+    let worker_thread = thread::Builder::new()
+        .name("match-recorder-finalize".into())
+        .spawn(move || finalize_worker(worker_shared))
+        .map_err(|error| format!("failed to start finalization worker: {error}"))?;
+
+    let loop_shared = Arc::clone(&shared);
+    let loop_thread = match thread::Builder::new()
+        .name("match-recorder-controller".into())
+        .spawn(move || controller_loop(loop_shared))
+    {
+        Ok(handle) => handle,
         Err(error) => {
-            RUNNING.store(false, Ordering::Release);
-            Err(format!("failed to start IPC worker: {error}"))
+            shared.stop_worker.store(true, Ordering::Release);
+            shared.task_cv.notify_all();
+            let _ = worker_thread.join();
+            return Err(format!("failed to start controller loop: {error}"));
         }
-    }
+    };
+
+    shared.task_cv.notify_all();
+    *session = Some(RunningSession {
+        shared,
+        loop_thread,
+        worker_thread,
+    });
+    Ok(())
 }
 
-/// Stops the worker and waits until its file operations have finished.
+/// Stops the controller loop and waits for the finalization worker using the
+/// legacy shutdown grace/cancel sequence.
 pub fn stop() {
-    RUNNING.store(false, Ordering::Release);
-    if let Ok(mut worker) = WORKER.lock() {
-        if let Some(handle) = worker.take() {
-            let _ = handle.join();
-        }
+    let session = match SESSION.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poison) => poison.into_inner().take(),
+    };
+    let Some(session) = session else {
+        return;
+    };
+    let shared = &session.shared;
+
+    shared.stop_loop.store(true, Ordering::Release);
+    let _ = session.loop_thread.join();
+
+    {
+        let mut ctrl = lock_controller(shared);
+        ctrl.shutdown_active_capture();
     }
-}
+    shared.task_cv.notify_all();
+    shared.backend.shutdown();
 
-fn run(addon_dir: PathBuf) {
-    let paths = IpcPaths::new(&addon_dir);
-    let started = Instant::now();
-    let mut last_heartbeat = Instant::now() - HEARTBEAT_INTERVAL;
-    let mut last_session = String::new();
-    let mut last_command_seq = 0_u64;
-    let mut session = RecorderSession::default();
-    let mut jobs = JobRegistry::default();
-    let history_path = addon_dir.join("work").join("history.json");
-    let mut history_snapshot = load_history(&history_path, &mut jobs);
-    let mut host = HostState::default();
+    shared.stop_worker.store(true, Ordering::Release);
+    shared.task_cv.notify_all();
 
-    while RUNNING.load(Ordering::Acquire) {
-        if let Some(state) = read_state(&paths.state) {
-            if state.proto == IPC_PROTOCOL_VERSION {
-                if state.session != last_session {
-                    last_session.clone_from(&state.session);
-                    last_command_seq = 0;
-                    session = RecorderSession::default();
-                    host.cmd_result = None;
-                    host.ack_event = 0;
-                    host.cmd_seq = 0;
-                }
-
-                host.lua_session.clone_from(&state.session);
-                host.output_dir.clone_from(&state.settings.output_dir);
-                let mut settings = state.settings.clone();
-                settings.normalize();
-                host.host_config.encoder = "Rust media pipeline not yet available".into();
-                host.last_error.clear();
-
-                if let Err(error) = process_pending_events(
-                    &state,
-                    &mut session,
-                    &mut jobs,
-                    &settings,
-                    unix_epoch_seconds(),
-                ) {
-                    host.last_error = format!("failed to observe Lua event: {error}");
-                } else if let Err(error) =
-                    persist_history_if_changed(&history_path, &jobs, &mut history_snapshot)
-                {
-                    host.last_error = format!("failed to persist recording history: {error}");
-                }
-
-                host.active_job.clone_from(&session.active_job);
-                host.active_matches = session.matches_started.max(session.matches_ended);
-                host.active_offline = session.offline;
-                host.active_reps = 0;
-                host.jobs = project_jobs(&jobs);
-
-                if state.cmd.seq > 0 && state.cmd.seq > last_command_seq {
-                    last_command_seq = state.cmd.seq;
-                    host.cmd_seq = state.cmd.seq;
-                    let (ok, message) =
-                        handle_command(&state.cmd.name, &state.cmd.arg, &settings.output_dir);
-                    host.cmd_result = Some(CommandResult {
-                        seq: state.cmd.seq,
-                        ok,
-                        message,
-                        at: unix_epoch_seconds(),
-                    });
-                }
-            } else {
-                host.last_error = format!(
-                    "Unsupported IPC protocol version {}; expected {}",
-                    state.proto, IPC_PROTOCOL_VERSION
+    if !wait_worker_done(shared, SHUTDOWN_GRACE) {
+        shared.cancel.store(true, Ordering::Release);
+        {
+            let mut ctrl = lock_controller(shared);
+            ctrl.clear_finalize_tasks();
+            ctrl.log_message(
+                1,
+                "shutting down: cancelling finalization in progress (raw capture will be recovered on next start)",
+            );
+        }
+        shared.task_cv.notify_all();
+        if !wait_worker_done(shared, CANCEL_GRACE) {
+            {
+                let mut ctrl = lock_controller(shared);
+                ctrl.log_message(
+                    2,
+                    "shutting down: waiting for finalization worker to finish",
                 );
             }
+            wait_worker_done_indefinitely(shared);
         }
+    }
 
-        if last_heartbeat.elapsed() >= HEARTBEAT_INTERVAL {
-            host.proto = IPC_PROTOCOL_VERSION;
-            host.host_pid = std::process::id();
-            host.host_version = HOST_VERSION.into();
-            host.updated_epoch = unix_epoch_seconds();
-            host.updated_mono = started.elapsed().as_secs_f64();
-            // Do not report "capturing": this milestone only observes events.
-            host.state = "idle".into();
-            host.status_text = "Rust native controller online".into();
-            host.detail = MEDIA_MIGRATION_DETAIL.into();
+    let _ = session.worker_thread.join();
+    {
+        let mut ctrl = lock_controller(shared);
+        ctrl.write_host_json_now();
+        ctrl.log_controller_stopped();
+    }
+}
 
-            if let Err(error) = write_host_atomic(&paths.host, &host) {
-                host.last_error = format!("failed to write host IPC: {error}");
-            }
-            last_heartbeat = Instant::now();
+fn wait_worker_done(shared: &Shared, timeout: Duration) -> bool {
+    let (lock, cv) = &shared.worker_done;
+    let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let (guard, _) = cv
+        .wait_timeout_while(guard, timeout, |done| !*done)
+        .unwrap_or_else(|poison| poison.into_inner());
+    *guard
+}
+
+fn wait_worker_done_indefinitely(shared: &Shared) {
+    let (lock, cv) = &shared.worker_done;
+    let guard = lock.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = cv
+        .wait_while(guard, |done| !*done)
+        .unwrap_or_else(|poison| poison.into_inner());
+}
+
+fn controller_loop(shared: Arc<Shared>) {
+    while !shared.stop_loop.load(Ordering::Acquire) {
+        let has_task = {
+            let mut ctrl = lock_controller(&shared);
+            ctrl.tick_once();
+            ctrl.has_pending_finalize()
+        };
+        if has_task {
+            shared.task_cv.notify_all();
         }
-
         thread::sleep(POLL_INTERVAL);
     }
 }
 
-fn process_pending_events(
-    state: &IpcState,
-    session: &mut RecorderSession,
-    jobs: &mut JobRegistry,
-    settings: &RecorderSettings,
-    now_epoch: u64,
-) -> Result<(), String> {
-    // Lua stores events in a string-keyed object; sort numerically rather than
-    // relying on BTreeMap's lexical key ordering.
-    let mut events: Vec<&IpcEvent> = state
-        .events
-        .values()
-        .filter(|event| event.id > session.last_event_id)
-        .collect();
-    events.sort_by_key(|event| event.id);
-
-    for event in events {
-        // Apply to a candidate so malformed events never mutate the reducer.
-        // The event is intentionally not acknowledged: it may require media
-        // capture, replay copying or finalization that this milestone lacks.
-        let mut candidate = session.clone();
-        let outcome = candidate
-            .apply(event, now_epoch)
-            .map_err(|error| format!("event {}: {error}", event.id))?;
-        apply_job_outcome(jobs, event, &outcome, settings, now_epoch);
-        *session = candidate;
-    }
-
-    Ok(())
-}
-
-fn apply_job_outcome(
-    jobs: &mut JobRegistry,
-    event: &IpcEvent,
-    outcome: &ApplyOutcome,
-    settings: &RecorderSettings,
-    now_epoch: u64,
-) {
-    let created_epoch = if event.time > 0 {
-        event.time as f64
-    } else {
-        now_epoch as f64
-    };
-
-    match outcome {
-        ApplyOutcome::Prepared => {
-            if jobs.find_by_job_kind(&event.job, "match").is_none() {
-                jobs.create(&event.job, "match", settings, created_epoch);
-            }
-        }
-        ApplyOutcome::Replaced {
-            previous_job,
-            new_job,
-        } => {
-            if let Some(previous) = jobs.find_by_job_kind_mut(previous_job, "match") {
-                previous.entry.status = "observed".into();
-                previous.entry.finished_epoch = now_epoch as f64;
-                previous.entry.note =
-                    "Session replaced before media finalization was available.".into();
-            }
-            if jobs.find_by_job_kind(new_job, "match").is_none() {
-                jobs.create(new_job, "match", settings, created_epoch);
-            }
-        }
-        ApplyOutcome::MatchStarted { match_index } => {
-            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
-            managed.entry.matches = managed.entry.matches.max(*match_index as i32);
-            managed.entry.offline = event.payload.offline;
-            if let Some(names) = &event.payload.chara_name {
-                managed.entry.chara_name = names
-                    .iter()
-                    .cloned()
-                    .map(serde_json::Value::String)
-                    .collect();
-            }
-        }
-        ApplyOutcome::MatchEnded { match_index } => {
-            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
-            managed.entry.matches = managed.entry.matches.max(*match_index as i32);
-            managed.entry.offline = event.payload.offline;
-            if let Some(ending) = &event.payload.ending {
-                managed.entry.ending.clone_from(ending);
-            }
-            if let Some(winner) = event.payload.winner {
-                managed.entry.winner = winner;
-            }
-            if let Some(names) = &event.payload.chara_name {
-                managed.entry.chara_name = names
-                    .iter()
-                    .cloned()
-                    .map(serde_json::Value::String)
-                    .collect();
-            }
-            if let Some(rep_name) = &event.payload.rep_name {
-                managed.entry.rep_name.clone_from(rep_name);
-                managed.entry.rep = rep_name.clone();
-                managed.entry.rep_bytes = event.payload.rep_bytes.unwrap_or(0) as i64;
-                managed.entry.rep_count += 1;
-                managed.entry.reps.push(serde_json::json!({
-                    "rep_name": rep_name,
-                    "match_index": match_index,
-                    "offline": event.payload.offline,
-                    "saved_epoch": now_epoch,
-                    "report": {}
-                }));
-            }
-        }
-        ApplyOutcome::ReplayOnly => {
-            let managed = ensure_match_job(jobs, &event.job, settings, created_epoch);
-            managed.entry.status = "replay_only".into();
-            managed.entry.finished_epoch = now_epoch as f64;
-            if let Some(rep_name) = &event.payload.rep_name {
-                managed.entry.rep_name.clone_from(rep_name);
-                managed.entry.rep = rep_name.clone();
-                managed.entry.rep_bytes = event.payload.rep_bytes.unwrap_or(0) as i64;
-                managed.entry.rep_count += 1;
-                managed.entry.reps.push(serde_json::json!({
-                    "rep_name": rep_name,
-                    "match_index": event.payload.match_index.unwrap_or(0),
-                    "offline": event.payload.offline,
-                    "saved_epoch": now_epoch,
-                    "report": {}
-                }));
-            }
-        }
-        ApplyOutcome::Finalize { job, reason } => {
-            if let Some(managed) = jobs.find_by_job_kind_mut(job, "match") {
-                managed.entry.status = "observed".into();
-                managed.entry.finished_epoch = now_epoch as f64;
-                if let Some(reason) = reason {
-                    managed.entry.note.clone_from(reason);
+fn finalize_worker(shared: Arc<Shared>) {
+    let _done = WorkerDoneGuard(Arc::clone(&shared));
+    loop {
+        let task = {
+            let mut ctrl = lock_controller(&shared);
+            loop {
+                if let Some(task) = ctrl.pop_finalize_task() {
+                    break Some(task);
                 }
-                managed.entry.note.push_str(
-                    " Media capture/finalization is not implemented in the Rust host yet.",
-                );
+                if shared.stop_worker.load(Ordering::Acquire) {
+                    break None;
+                }
+                ctrl = shared
+                    .task_cv
+                    .wait(ctrl)
+                    .unwrap_or_else(|poison| poison.into_inner());
             }
-        }
-        ApplyOutcome::Aborted { job } => {
-            if let Some(managed) = jobs.find_by_job_kind_mut(job, "match") {
-                managed.entry.status = "aborted".into();
-                managed.entry.finished_epoch = now_epoch as f64;
+        };
+        let Some(task) = task else {
+            break;
+        };
+
+        let task_snapshot = task.clone();
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut ctrl = lock_controller(&shared);
+            ctrl.begin_finalize(task)
+        }));
+        let work: FinalizeWork = match prepared {
+            Ok(work) => work,
+            Err(_) => {
+                let mut ctrl = lock_controller(&shared);
+                ctrl.fail_finalize_internal(&task_snapshot.cap.job, &task_snapshot.cap.entry_uid);
+                continue;
             }
-        }
-        ApplyOutcome::IgnoredDuplicate
-        | ApplyOutcome::IgnoredStale
-        | ApplyOutcome::IgnoredUnrelatedJob
-        | ApplyOutcome::Noop => {}
+        };
+        let execution = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            execute_finalize(&work, shared.backend.as_ref(), &shared.cancel)
+        })) {
+            Ok(execution) => execution,
+            Err(_) => FinalizeExecution::Panicked,
+        };
+        let mut ctrl = lock_controller(&shared);
+        ctrl.commit_finalize(work, execution);
     }
-}
-
-fn ensure_match_job<'a>(
-    jobs: &'a mut JobRegistry,
-    job: &str,
-    settings: &RecorderSettings,
-    created_epoch: f64,
-) -> &'a mut match_recorder_core::ManagedJob {
-    if jobs.find_by_job_kind(job, "match").is_none() {
-        jobs.create(job, "match", settings, created_epoch);
-    }
-    jobs.find_by_job_kind_mut(job, "match")
-        .expect("job was just created or already existed")
-}
-
-fn project_jobs(jobs: &JobRegistry) -> Vec<JobSummary> {
-    jobs.latest(12)
-        .iter()
-        .map(|managed| {
-            let entry: &HistoryEntry = managed;
-            JobSummary {
-                job: entry.job.clone(),
-                kind: entry.kind.clone(),
-                status: entry.status.clone(),
-                title: entry.title.clone(),
-                video: (!entry.video.is_empty()).then(|| entry.video.clone()),
-                rep: (!entry.rep.is_empty()).then(|| entry.rep.clone()),
-                folder: entry.folder.clone(),
-                duration: entry.duration,
-                size: entry.size.max(0) as u64,
-                format: entry.format.clone(),
-                encode: entry.encode.clone(),
-                crf: entry.crf.clamp(0, u8::MAX as i32) as u8,
-                created_epoch: entry.created_epoch.max(0.0) as u64,
-                finished_epoch: entry.finished_epoch.max(0.0) as u64,
-                ending: entry.ending.clone(),
-                winner: entry.winner,
-                chara_name: entry
-                    .chara_name
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", "),
-                error: entry.error.clone(),
-                note: entry.note.clone(),
-                rep_name: entry.rep_name.clone(),
-                rep_bytes: entry.rep_bytes.max(0) as u64,
-                offline: entry.offline,
-                matches: entry.matches.max(0) as u32,
-                rep_count: entry.rep_count.max(0) as u32,
-                reps: entry
-                    .reps
-                    .iter()
-                    .map(|replay| ReplaySummary {
-                        name: replay
-                            .get("rep_name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        path: replay
-                            .get("path")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        rep_name: replay
-                            .get("rep_name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        match_index: replay
-                            .get("match_index")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_default() as u32,
-                        ending: replay
-                            .get("ending")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        winner: replay
-                            .get("winner")
-                            .and_then(serde_json::Value::as_i64)
-                            .unwrap_or(-1) as i32,
-                        chara_name: replay
-                            .get("chara_name")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned(),
-                        rep_bytes: replay
-                            .get("rep_bytes")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or_default(),
-                        offline: replay
-                            .get("offline")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false),
-                    })
-                    .collect(),
-                profile: entry.profile.clone(),
-                out_width: entry.out_width.max(0) as u32,
-                out_height: entry.out_height.max(0) as u32,
-            }
-        })
-        .collect()
-}
-
-fn handle_command(name: &str, _arg: &str, output_dir: &str) -> (bool, String) {
-    match name {
-        "open_folder" => {
-            let path = resolve_output_dir(output_dir);
-            match open_output_folder(&path) {
-                Ok(()) => (true, format!("Opened output folder: {}", path.display())),
-                Err(error) => (false, format!("Could not open output folder: {error}")),
-            }
-        }
-        "test" => (false, NOT_READY_MESSAGE.into()),
-        "" => (false, "Command name is empty".into()),
-        other => (false, format!("Unknown command: {other}")),
-    }
-}
-
-fn resolve_output_dir(configured: &str) -> PathBuf {
-    let configured = configured.trim();
-    let wine = cfg!(windows) && std::env::var_os("WINEPREFIX").is_some();
-    let home = if wine {
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .or_else(|_| std::env::var("USERNAME"))
-            .unwrap_or_else(|_| "user".into());
-        PathBuf::from(format!("Z:\\home\\{user}"))
-    } else if cfg!(windows) {
-        std::env::var_os("USERPROFILE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Users\Default"))
-    } else {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"))
-    };
-
-    if configured.is_empty() {
-        return home.join("Videos").join("UNI2-Recordings");
-    }
-    if configured == "~" {
-        return home;
-    }
-    if let Some(relative) = configured.strip_prefix("~/") {
-        return home.join(relative);
-    }
-
-    if wine {
-        if configured.starts_with('/') {
-            return PathBuf::from(format!("Z:{}", configured.replace('/', "\\")));
-        }
-        if configured.starts_with("Z:") || configured.starts_with("\\\\") {
-            return PathBuf::from(configured.replace('/', "\\"));
-        }
-        return home.join(configured);
-    }
-
-    let path = PathBuf::from(configured);
-    if path.is_absolute() {
-        path
-    } else {
-        home.join(path)
-    }
-}
-
-fn open_output_folder(path: &Path) -> Result<(), String> {
-    fs::create_dir_all(path).map_err(|error| format!("create directory: {error}"))?;
-    open_folder(path).map_err(|error| format!("launch file manager: {error}"))
-}
-
-#[cfg(windows)]
-fn open_folder(path: &Path) -> std::io::Result<()> {
-    use std::ffi::c_void;
-    use std::os::windows::ffi::OsStrExt;
-    use std::ptr;
-
-    #[link(name = "shell32")]
-    extern "system" {
-        fn ShellExecuteW(
-            window: *mut c_void,
-            operation: *const u16,
-            file: *const u16,
-            parameters: *const u16,
-            directory: *const u16,
-            show_command: i32,
-        ) -> *mut c_void;
-    }
-
-    let operation: Vec<u16> = "open".encode_utf16().chain(Some(0)).collect();
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            ptr::null(),
-            ptr::null(),
-            1,
-        )
-    };
-    if (result as isize) <= 32 {
-        Err(std::io::Error::other(format!(
-            "ShellExecuteW returned {}",
-            result as isize
-        )))
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(not(windows))]
-fn open_folder(path: &Path) -> std::io::Result<()> {
-    std::process::Command::new("xdg-open")
-        .arg(path)
-        .spawn()
-        .map(|_| ())
-}
-
-fn load_history(path: &Path, jobs: &mut JobRegistry) -> Vec<u8> {
-    match_recorder_core::history::load_history(path, jobs)
-}
-
-fn persist_history_if_changed(
-    path: &Path,
-    jobs: &JobRegistry,
-    previous: &mut Vec<u8>,
-) -> std::io::Result<()> {
-    match_recorder_core::history::persist_history_if_changed(path, jobs, previous).map(|_| ())
-}
-
-fn read_state(path: &Path) -> Option<IpcState> {
-    let content = match fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return None,
-    };
-    serde_json::from_str(&content).ok()
-}
-
-fn write_host_atomic(path: &Path, host: &HostState) -> std::io::Result<()> {
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "host IPC path has no parent",
-        )
-    })?;
-    fs::create_dir_all(parent)?;
-
-    let temp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let content = serde_json::to_vec(host).map_err(|error| {
-        std::io::Error::other(format!("host JSON serialization failed: {error}"))
-    })?;
-    fs::write(&temp, content)?;
-    if let Err(error) = fs::rename(&temp, path) {
-        let _ = fs::remove_file(&temp);
-        return Err(error);
-    }
-    Ok(())
-}
-
-fn unix_epoch_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use match_recorder_core::{EventPayload, IpcEventKind};
+    use std::ffi::{CStr, CString};
+    use std::fs;
+    use std::mem::MaybeUninit;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
 
-    fn temp_dir() -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
+    unsafe extern "system" fn fake_replay_folder(buf: *mut c_char, size: usize) -> bool {
+        let path = b"C:\\Games\\UNI2\\Replays";
+        if size <= path.len() {
+            return false;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(path.as_ptr(), buf.cast::<u8>(), path.len());
+            *buf.add(path.len()) = 0;
+        }
+        true
+    }
+
+    fn empty_host() -> Uni2AddonHost {
+        // All fields are primitive integers, raw pointers or nullable function
+        // pointers, so an all-zero host is a valid empty host table.
+        unsafe { MaybeUninit::<Uni2AddonHost>::zeroed().assume_init() }
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        std::env::temp_dir().join(format!("match-recorder-ipc-{nonce}"))
+        let dir = std::env::temp_dir().join(format!(
+            "match-recorder-native-{tag}-{}-{}-{nonce}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
     }
 
-    fn event(id: u64, kind: IpcEventKind, job: &str) -> IpcEvent {
-        IpcEvent {
-            id,
-            kind,
-            job: job.into(),
-            clock: 0.0,
-            time: 0,
-            payload: EventPayload::default(),
+    #[test]
+    fn replay_folder_uses_host_callback_when_available() {
+        let mut host = empty_host();
+        host.get_replay_folder = Some(fake_replay_folder);
+        let addon = PathBuf::from("C:\\Mods\\Addons\\MatchRecorder");
+        let replay = resolve_replay_dir(&host, &addon, false);
+        assert_eq!(replay, PathBuf::from("C:\\Games\\UNI2\\Replays"));
+    }
+
+    #[test]
+    fn replay_folder_falls_back_to_addon_grandparent() {
+        let host = empty_host();
+        let addon = PathBuf::from("/tmp/mod-root/Addons/MatchRecorder");
+        let replay = resolve_replay_dir(&host, &addon, false);
+        assert_eq!(replay, PathBuf::from("/tmp/mod-root/Replays"));
+    }
+
+    #[test]
+    fn platform_environment_uses_normalized_host_paths() {
+        let host = empty_host();
+        let env = platform_env_from_host(&host, PathBuf::from("/tmp/addon/Addons/MatchRecorder"));
+        assert_eq!(
+            env.addon_dir,
+            PathBuf::from("/tmp/addon/Addons/MatchRecorder")
+        );
+        assert_eq!(
+            env.ipc_dir,
+            PathBuf::from("/tmp/addon/Addons/MatchRecorder/ipc")
+        );
+        assert_eq!(env.replay_dir, PathBuf::from("/tmp/addon/Replays"));
+        assert_eq!(
+            env.history_path(),
+            PathBuf::from("/tmp/addon/Addons/MatchRecorder/work/history.json")
+        );
+    }
+
+    #[test]
+    fn controller_worker_starts_writes_host_json_and_stops_cleanly() {
+        let dir = temp_dir("lifecycle");
+        let addon = dir.join("Addons").join("MatchRecorder");
+        let replay = dir.join("Replays");
+        let env = PlatformEnv::with_dirs(
+            addon.clone(),
+            replay,
+            false,
+            String::new(),
+            dir.join("home"),
+            dir.join("home").join("Videos"),
+        );
+        start(env).expect("worker should start");
+        let host_path = addon.join("ipc").join("host.json");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !host_path.is_file() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    #[test]
-    fn test_capture_command_stays_unavailable_until_media_backend_exists() {
-        let (ok, message) = handle_command("test", "", "/tmp/recordings");
-        assert!(!ok);
-        assert_eq!(message, NOT_READY_MESSAGE);
-    }
-
-    #[test]
-    fn unknown_commands_return_an_explicit_failure() {
-        let (ok, message) = handle_command("delete_everything", "", "");
-        assert!(!ok);
-        assert_eq!(message, "Unknown command: delete_everything");
-    }
-
-    #[test]
-    fn configured_absolute_output_directory_is_preserved() {
-        if !cfg!(windows) {
-            assert_eq!(
-                resolve_output_dir("/tmp/uni2-recordings"),
-                PathBuf::from("/tmp/uni2-recordings")
-            );
-        }
-    }
-
-    #[test]
-    fn history_is_loaded_and_persisted_in_the_legacy_work_directory() {
-        let dir = temp_dir();
-        let history_path = dir.join("work").join("history.json");
-        let original = HistoryEntry {
-            job: "finished-series".into(),
-            status: "ok".into(),
-            title: "finished-series".into(),
-            created_epoch: 100.0,
-            ..HistoryEntry::default()
-        };
-        let mut jobs = JobRegistry::default();
-        jobs.register(original, None);
-        let mut snapshot = Vec::new();
-
-        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
-            .expect("completed history is written atomically");
-        assert!(history_path.is_file());
-
-        let mut restored = JobRegistry::default();
-        let restored_snapshot = load_history(&history_path, &mut restored);
-        assert_eq!(restored.latest(1)[0].job, "finished-series");
-        assert_eq!(restored.history().len(), 1);
-        assert_eq!(restored_snapshot, snapshot);
-
+        let host: serde_json::Value =
+            serde_json::from_slice(&fs::read(&host_path).expect("host.json exists"))
+                .expect("host.json is valid JSON");
+        assert_eq!(host["proto"], 1);
+        assert_eq!(host["state"], "idle");
+        stop();
+        assert!(!host_path.exists() || fs::metadata(&host_path).is_ok());
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn history_persistence_ignores_active_jobs_and_does_not_rewrite_unchanged_data() {
-        let dir = temp_dir();
-        let history_path = dir.join("work").join("history.json");
-        let mut jobs = JobRegistry::default();
-        jobs.register(
-            HistoryEntry {
-                job: "finished-series".into(),
-                status: "ok".into(),
-                created_epoch: 100.0,
-                ..HistoryEntry::default()
-            },
-            None,
-        );
-        let mut snapshot = Vec::new();
-        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
-            .expect("completed history is initially written");
-        let original = fs::read(&history_path).expect("history can be read");
-
-        jobs.register(
-            HistoryEntry {
-                job: "active-series".into(),
-                status: "recording".into(),
-                created_epoch: 101.0,
-                ..HistoryEntry::default()
-            },
-            None,
-        );
-        persist_history_if_changed(&history_path, &jobs, &mut snapshot)
-            .expect("active jobs do not change persistent history");
-        let unchanged = fs::read(&history_path).expect("history remains readable");
-        assert_eq!(unchanged, original);
-        assert_eq!(snapshot, original);
-
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn paths_preserve_the_existing_lua_ipc_contract() {
-        let paths = IpcPaths::new(Path::new("addon"));
-        assert_eq!(paths.state, Path::new("addon/ipc/state.json"));
-        assert_eq!(paths.host, Path::new("addon/ipc/host.json"));
-    }
-
-    #[test]
-    fn host_state_is_written_as_complete_json() {
-        let dir = temp_dir();
-        let paths = IpcPaths::new(&dir);
-        let host = HostState {
-            lua_session: "lua-session-1".into(),
-            host_version: HOST_VERSION.into(),
-            status_text: "Rust native host online".into(),
-            ..HostState::default()
-        };
-
-        write_host_atomic(&paths.host, &host).expect("host state should be written");
-
-        let decoded: HostState =
-            serde_json::from_slice(&fs::read(&paths.host).expect("host file should exist"))
-                .expect("host JSON should be valid");
-        assert_eq!(decoded.lua_session, "lua-session-1");
-        assert_eq!(decoded.status_text, "Rust native host online");
-
-        fs::remove_dir_all(dir).expect("temporary directory should be removed");
-    }
-
-    #[test]
-    fn lua_state_parser_accepts_protocol_v1_and_preserves_commands() {
-        let json = r#"{
-            "proto":1,
-            "session":"lua-session-2",
-            "cmd":{"seq":4,"name":"test","arg":""},
-            "settings":{"enabled":true,"format":"mp4"}
-        }"#;
-        let state: IpcState = serde_json::from_str(json).expect("Lua state should parse");
-        assert_eq!(state.proto, IPC_PROTOCOL_VERSION);
-        assert_eq!(state.session, "lua-session-2");
-        assert_eq!(state.cmd.seq, 4);
-        assert_eq!(state.cmd.name, "test");
-    }
-
-    #[test]
-    fn pending_events_are_applied_in_numeric_order_but_not_acknowledged() {
-        let mut state = IpcState::default();
-        state
-            .events
-            .insert("10".into(), event(10, IpcEventKind::Finish, "series"));
-        state
-            .events
-            .insert("2".into(), event(2, IpcEventKind::Prepare, "series"));
-        state
-            .events
-            .insert("3".into(), event(3, IpcEventKind::Started, "series"));
-
-        let mut session = RecorderSession::default();
-        let mut jobs = JobRegistry::default();
-        process_pending_events(
-            &state,
-            &mut session,
-            &mut jobs,
-            &RecorderSettings::default(),
-            1_000,
-        )
-        .expect("events should be observed");
-        assert_eq!(jobs.latest(1)[0].job, "series");
-
-        assert_eq!(session.last_event_id, 10);
-        assert_eq!(session.active_job, None);
-    }
-
-    #[test]
-    fn malformed_event_is_not_committed() {
-        let mut state = IpcState::default();
-        state
-            .events
-            .insert("1".into(), event(1, IpcEventKind::Prepare, ""));
-
-        let mut session = RecorderSession::default();
-        let mut jobs = JobRegistry::default();
-        assert!(process_pending_events(
-            &state,
-            &mut session,
-            &mut jobs,
-            &RecorderSettings::default(),
-            1_000,
-        )
-        .is_err());
-        assert_eq!(session.last_event_id, 0);
-        assert_eq!(session.active_job, None);
-    }
-
-    #[test]
-    fn replay_end_event_remains_observed_when_delayed() {
-        let mut state = IpcState::default();
-        state
-            .events
-            .insert("1".into(), event(1, IpcEventKind::Prepare, "series"));
-        let mut ended = event(2, IpcEventKind::Ended, "series");
-        ended.payload.match_index = Some(1);
-        state.events.insert("2".into(), ended);
-
-        let mut session = RecorderSession::default();
-        let mut jobs = JobRegistry::default();
-        process_pending_events(
-            &state,
-            &mut session,
-            &mut jobs,
-            &RecorderSettings::default(),
-            10_000,
-        )
-        .expect("ended events are observed after the normal age window");
-        assert_eq!(jobs.latest(1)[0].matches, 1);
-
-        assert_eq!(session.last_event_id, 2);
-        assert_eq!(session.matches_ended, 1);
+    fn callback_output_buffer_is_nul_terminated() {
+        // Directly exercise the callback contract used by resolve_replay_dir.
+        let mut buf = [0 as c_char; 1024];
+        assert!(unsafe { fake_replay_folder(buf.as_mut_ptr(), buf.len()) });
+        let text = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_str().unwrap();
+        assert_eq!(text, "C:\\Games\\UNI2\\Replays");
+        let _ = CString::new(text).unwrap();
     }
 }

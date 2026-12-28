@@ -44,7 +44,7 @@ pub unsafe extern "system" fn UNI2_AddonInit(
     }
 
     let host = unsafe { &*host };
-    if host.api_version != UNI2_ADDON_API_VERSION {
+    if host.api_version < UNI2_ADDON_API_VERSION {
         return false;
     }
 
@@ -59,7 +59,8 @@ pub unsafe extern "system" fn UNI2_AddonInit(
         Ordering::Release,
     );
 
-    if ipc::start(addon_dir).is_err() {
+    let env = ipc::platform_env_from_host(host, addon_dir);
+    if ipc::start(env).is_err() {
         INITIALIZED.store(false, Ordering::Release);
         HOST.store(ptr::null_mut(), Ordering::Release);
         unsafe {
