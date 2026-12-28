@@ -92,7 +92,7 @@ mod tests {
         let pointer_size = size_of::<usize>();
         assert!(align_of::<Uni2AddonHost>() >= align_of::<u32>());
         assert_eq!(offset_of!(Uni2AddonHost, log), pointer_size * 4);
-        assert_eq!(size_of::<Uni2AddonHost>(), pointer_size * 65);
+        assert_eq!(size_of::<Uni2AddonHost>(), pointer_size * 66);
         assert_eq!(size_of::<bool>(), 1);
     }
 

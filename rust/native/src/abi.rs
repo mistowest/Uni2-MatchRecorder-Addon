@@ -60,6 +60,7 @@ pub struct Uni2AddonHost {
     pub register_overlay_callback: Option<OpaqueHostFn>,
     pub register_hud_callback: Option<OpaqueHostFn>,
     pub register_wnd_proc_callback: Option<OpaqueHostFn>,
+    pub register_device_callbacks: Option<OpaqueHostFn>,
 
     pub show_toast: Option<OpaqueHostFn>,
     pub notify: Option<OpaqueHostFn>,
@@ -128,5 +129,5 @@ pub struct Uni2AddonHost {
 
 const _: () = {
     assert!(std::mem::offset_of!(Uni2AddonHost, log) == std::mem::size_of::<usize>() * 4);
-    assert!(std::mem::size_of::<Uni2AddonHost>() == std::mem::size_of::<usize>() * 65);
+    assert!(std::mem::size_of::<Uni2AddonHost>() == std::mem::size_of::<usize>() * 66);
 };
