@@ -41,7 +41,7 @@ eventos de las partidas. Funciona en Linux mediante Proton/Wine y en Windows.
 - Finalización en segundo plano sin congelar el juego; archivos temporales `.part` + rename atómico.
 - Historial de las últimas 40 grabaciones, recuperación de grabaciones interrumpidas y replays
   `MR-` sin emparejar.
-- **UI en F1** (pestañas Grabación, Ajustes e Historial) con el estilo de Rank Wars + un **icono
+- **UI en F1** con pestañas **Grabación** y **Ajustes**, con el estilo de Rank Wars; las grabaciones recientes aparecen dentro de Grabación, junto a un **icono
   REC** fijo y centrado sobre el GRD durante la partida, con opción de mostrar/ocultar.
 - **Localización**: el idioma predeterminado es **inglés**; **Português (Brasil)** y **Español** se
   pueden seleccionar en F1 → Ajustes → Idioma. La elección se guarda en `ModSettings.ini`
@@ -118,7 +118,7 @@ release están en [BUILD.md](BUILD.md).
 | Carpeta de salida | `~/Videos/UNI2-Recordings` | En Windows: `%USERPROFILE%\Videos\UNI2-Recordings`. Acepta ruta personalizada, `~/...` y ruta Unix bajo Wine |
 | Idioma | English | **English**, **Português (Brasil)** o **Español** — se aplica a la UI/HUD del complemento y a los mensajes nativos |
 
-Los ajustes se guardan en `Config/Mod.ini` / `ModSettings.ini` del mod, sección `[MatchRecorder]`
+Los ajustes se guardan en `ModSettings.ini` del mod, sección `[MatchRecorder]`
 (`Enabled`, `Hud`, `Quality`, `Fps`, `Format`, `Encode`, `Crf`, `OutputDir`, `Language`).
 
 ### Salida
