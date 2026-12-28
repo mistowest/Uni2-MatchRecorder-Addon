@@ -74,8 +74,8 @@ Root Makefile targets:
 | `make deps` | Downloads (SHA-256 verified) and builds FFmpeg 7.1.1 + x264 into `third_party/dist` |
 | `make build` (or `make`) | Compiles `build/MatchRecorderCore.dll` |
 | `make package` | Builds the DLL and creates `dist/MatchRecorder-<version>.zip` + `.sha256` |
-| `make release-deps` | Creates `dist/MatchRecorder-<version>-win32-deps.zip` + `.sha256` (libraries + licenses) |
-| `make release` | Creates all release assets in `dist/`: add-on zip, deps zip and the two source tarballs |
+| `make release-deps` | Legacy local target: creates a dependency ZIP + checksum; not used by GitHub Actions |
+| `make release` | Legacy local bundle target: creates the add-on, dependency and source archives; not used by GitHub Actions |
 | `make test-tools` | Compiles the standalone test harnesses into `tests/*.exe` |
 | `make clean` | Removes `build/`, `dist/`, `tests/*.exe`, `tests/harness_work/`, `tests/capture_work/` |
 | `make distclean` | `clean` plus `third_party/dist/`, `third_party/cache/` and `third_party/src/` |
