@@ -32,12 +32,24 @@ pub enum ApplyOutcome {
     IgnoredStale,
     IgnoredUnrelatedJob,
     Prepared,
-    Replaced { previous_job: String, new_job: String },
-    MatchStarted { match_index: u32 },
-    MatchEnded { match_index: u32 },
+    Replaced {
+        previous_job: String,
+        new_job: String,
+    },
+    MatchStarted {
+        match_index: u32,
+    },
+    MatchEnded {
+        match_index: u32,
+    },
     ReplayOnly,
-    Finalize { job: String, reason: Option<String> },
-    Aborted { job: String },
+    Finalize {
+        job: String,
+        reason: Option<String>,
+    },
+    Aborted {
+        job: String,
+    },
     Noop,
 }
 
@@ -52,7 +64,11 @@ impl RecorderSession {
     ///
     /// Ended events bypass the age check because they may carry a replay that
     /// still needs to be copied after a delayed IPC write.
-    pub fn apply(&mut self, event: &IpcEvent, now_epoch: u64) -> Result<ApplyOutcome, SessionError> {
+    pub fn apply(
+        &mut self,
+        event: &IpcEvent,
+        now_epoch: u64,
+    ) -> Result<ApplyOutcome, SessionError> {
         if event.id <= self.last_event_id {
             return Ok(ApplyOutcome::IgnoredDuplicate);
         }
@@ -84,7 +100,10 @@ impl RecorderSession {
                 self.matches_ended = 0;
 
                 Ok(match previous_job {
-                    Some(previous_job) => ApplyOutcome::Replaced { previous_job, new_job },
+                    Some(previous_job) => ApplyOutcome::Replaced {
+                        previous_job,
+                        new_job,
+                    },
                     None => ApplyOutcome::Prepared,
                 })
             }
@@ -101,7 +120,11 @@ impl RecorderSession {
             }
             IpcEventKind::Ended => {
                 if !self.is_active_job(&event.job) {
-                    let has_replay = event.payload.rep_name.as_deref().is_some_and(|name| !name.is_empty());
+                    let has_replay = event
+                        .payload
+                        .rep_name
+                        .as_deref()
+                        .is_some_and(|name| !name.is_empty());
                     return Ok(if has_replay {
                         ApplyOutcome::ReplayOnly
                     } else {
@@ -190,101 +213,193 @@ mod tests {
     #[test]
     fn one_capture_spans_multiple_matches() {
         let mut session = RecorderSession::default();
-        let prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
+        let prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
         let started_1 = event(
             2,
             IpcEventKind::Started,
             "series-a",
-            EventPayload { match_index: Some(1), ..Default::default() },
+            EventPayload {
+                match_index: Some(1),
+                ..Default::default()
+            },
         );
         let ended_1 = event(3, IpcEventKind::Ended, "series-a", EventPayload::default());
         let started_2 = event(
             4,
             IpcEventKind::Started,
             "series-a",
-            EventPayload { match_index: Some(2), ..Default::default() },
+            EventPayload {
+                match_index: Some(2),
+                ..Default::default()
+            },
         );
         let finish = event(
             5,
             IpcEventKind::Finish,
             "series-a",
-            EventPayload { reason: Some("returned to lobby".into()), ..Default::default() },
+            EventPayload {
+                reason: Some("returned to lobby".into()),
+                ..Default::default()
+            },
         );
 
-        assert_eq!(session.apply(&prepare, 1_000).unwrap(), ApplyOutcome::Prepared);
-        assert_eq!(session.apply(&started_1, 1_000).unwrap(), ApplyOutcome::MatchStarted { match_index: 1 });
-        assert_eq!(session.apply(&ended_1, 1_000).unwrap(), ApplyOutcome::MatchEnded { match_index: 1 });
-        assert_eq!(session.apply(&started_2, 1_000).unwrap(), ApplyOutcome::MatchStarted { match_index: 2 });
+        assert_eq!(
+            session.apply(&prepare, 1_000).unwrap(),
+            ApplyOutcome::Prepared
+        );
+        assert_eq!(
+            session.apply(&started_1, 1_000).unwrap(),
+            ApplyOutcome::MatchStarted { match_index: 1 }
+        );
+        assert_eq!(
+            session.apply(&ended_1, 1_000).unwrap(),
+            ApplyOutcome::MatchEnded { match_index: 1 }
+        );
+        assert_eq!(
+            session.apply(&started_2, 1_000).unwrap(),
+            ApplyOutcome::MatchStarted { match_index: 2 }
+        );
         assert_eq!(session.matches_started, 2);
         assert_eq!(session.matches_ended, 1);
-        assert_eq!(session.apply(&finish, 1_000).unwrap(), ApplyOutcome::Finalize {
-            job: "series-a".into(),
-            reason: Some("returned to lobby".into()),
-        });
+        assert_eq!(
+            session.apply(&finish, 1_000).unwrap(),
+            ApplyOutcome::Finalize {
+                job: "series-a".into(),
+                reason: Some("returned to lobby".into()),
+            }
+        );
         assert_eq!(session.phase, SessionPhase::Idle);
     }
 
     #[test]
     fn stale_events_are_ignored_but_ended_is_preserved_for_replay_recovery() {
         let mut session = RecorderSession::default();
-        let stale_prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
-        let orphan_replay = event(2, IpcEventKind::Ended, "orphan", EventPayload {
-            rep_name: Some("orphan.rep".into()),
-            ..Default::default()
-        });
+        let stale_prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
+        let orphan_replay = event(
+            2,
+            IpcEventKind::Ended,
+            "orphan",
+            EventPayload {
+                rep_name: Some("orphan.rep".into()),
+                ..Default::default()
+            },
+        );
 
-        assert_eq!(session.apply(&stale_prepare, 1_100).unwrap(), ApplyOutcome::IgnoredStale);
-        assert_eq!(session.apply(&orphan_replay, 1_100).unwrap(), ApplyOutcome::ReplayOnly);
+        assert_eq!(
+            session.apply(&stale_prepare, 1_100).unwrap(),
+            ApplyOutcome::IgnoredStale
+        );
+        assert_eq!(
+            session.apply(&orphan_replay, 1_100).unwrap(),
+            ApplyOutcome::ReplayOnly
+        );
     }
 
     #[test]
     fn offline_ended_without_a_replay_is_not_a_replay_only_job() {
         let mut session = RecorderSession::default();
-        let ended = event(1, IpcEventKind::Ended, "offline-job", EventPayload {
-            offline: true,
-            ..Default::default()
-        });
+        let ended = event(
+            1,
+            IpcEventKind::Ended,
+            "offline-job",
+            EventPayload {
+                offline: true,
+                ..Default::default()
+            },
+        );
         assert_eq!(session.apply(&ended, 1_000).unwrap(), ApplyOutcome::Noop);
     }
 
     #[test]
     fn duplicate_event_ids_are_idempotent() {
         let mut session = RecorderSession::default();
-        let prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
-        assert_eq!(session.apply(&prepare, 1_000).unwrap(), ApplyOutcome::Prepared);
-        assert_eq!(session.apply(&prepare, 1_000).unwrap(), ApplyOutcome::IgnoredDuplicate);
+        let prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
+        assert_eq!(
+            session.apply(&prepare, 1_000).unwrap(),
+            ApplyOutcome::Prepared
+        );
+        assert_eq!(
+            session.apply(&prepare, 1_000).unwrap(),
+            ApplyOutcome::IgnoredDuplicate
+        );
     }
 
     #[test]
     fn abort_discards_the_active_capture() {
         let mut session = RecorderSession::default();
-        let prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
+        let prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
         let abort = event(2, IpcEventKind::Abort, "series-a", EventPayload::default());
         session.apply(&prepare, 1_000).unwrap();
-        assert_eq!(session.apply(&abort, 1_000).unwrap(), ApplyOutcome::Aborted { job: "series-a".into() });
+        assert_eq!(
+            session.apply(&abort, 1_000).unwrap(),
+            ApplyOutcome::Aborted {
+                job: "series-a".into()
+            }
+        );
         assert_eq!(session.phase, SessionPhase::Idle);
     }
 
     #[test]
     fn a_new_series_reports_the_previous_job_for_finalization() {
         let mut session = RecorderSession::default();
-        let first = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
-        let second = event(2, IpcEventKind::Prepare, "series-b", EventPayload::default());
+        let first = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
+        let second = event(
+            2,
+            IpcEventKind::Prepare,
+            "series-b",
+            EventPayload::default(),
+        );
         session.apply(&first, 1_000).unwrap();
-        assert_eq!(session.apply(&second, 1_000).unwrap(), ApplyOutcome::Replaced {
-            previous_job: "series-a".into(),
-            new_job: "series-b".into(),
-        });
+        assert_eq!(
+            session.apply(&second, 1_000).unwrap(),
+            ApplyOutcome::Replaced {
+                previous_job: "series-a".into(),
+                new_job: "series-b".into(),
+            }
+        );
         assert_eq!(session.active_job.as_deref(), Some("series-b"));
     }
 
     #[test]
     fn finish_for_an_unrelated_job_cannot_stop_the_active_series() {
         let mut session = RecorderSession::default();
-        let prepare = event(1, IpcEventKind::Prepare, "series-a", EventPayload::default());
+        let prepare = event(
+            1,
+            IpcEventKind::Prepare,
+            "series-a",
+            EventPayload::default(),
+        );
         let finish = event(2, IpcEventKind::Finish, "series-b", EventPayload::default());
         session.apply(&prepare, 1_000).unwrap();
-        assert_eq!(session.apply(&finish, 1_000).unwrap(), ApplyOutcome::IgnoredUnrelatedJob);
+        assert_eq!(
+            session.apply(&finish, 1_000).unwrap(),
+            ApplyOutcome::IgnoredUnrelatedJob
+        );
         assert_eq!(session.active_job.as_deref(), Some("series-a"));
     }
 }

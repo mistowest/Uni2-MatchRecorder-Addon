@@ -173,7 +173,10 @@ mod tests {
         assert_eq!(state.events["7"].kind, IpcEventKind::Ended);
         assert_eq!(state.events["7"].payload.match_index, Some(2));
         assert_eq!(state.events["7"].payload.chara.as_ref().unwrap(), &[3, 8]);
-        assert_eq!(state.events["7"].payload.rep_name.as_deref(), Some("match.rep"));
+        assert_eq!(
+            state.events["7"].payload.rep_name.as_deref(),
+            Some("match.rep")
+        );
         assert_eq!(state.settings.format, "mkv");
         assert_eq!(state.settings.fps, 30);
     }
