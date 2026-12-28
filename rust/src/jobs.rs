@@ -221,7 +221,7 @@ mod tests {
                 .iter()
                 .map(|entry| entry.job.as_str())
                 .collect::<Vec<_>>(),
-            ["test", "new"]
+            ["test", "active"]
         );
     }
 
