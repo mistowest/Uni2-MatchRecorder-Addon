@@ -194,42 +194,27 @@ luacheck addon/main.lua
 
 ## Empacotamento e GitHub Releases
 
+O workflow automatizado do GitHub Actions compila a DLL nativa, monta o pacote do add-on, valida a arquitetura Win32 x86 e os exports obrigatórios, confere o checksum e publica **somente**:
+
+- `MatchRecorder-<versão>.zip` — add-on completo para instalação (arquivos Lua, logo, manifesto e DLL).
+- `MatchRecorder-<versão>.zip.sha256` — checksum do pacote.
+
+O workflow executa `make deps` para compilar as bibliotecas estáticas FFmpeg/x264 exigidas pela DLL e, em seguida, executa `make package`. Essas bibliotecas são linkadas dentro de `MatchRecorderCore.dll`; nenhum executável FFmpeg, ZIP separado de dependências ou tarball de fontes FFmpeg/x264 é anexado ao GitHub Release.
+
+Para compilar localmente:
+
 ```bash
+make deps
 make package
-# gera dist/MatchRecorder-<versão>.zip e dist/MatchRecorder-<versão>.zip.sha256
-
-make release
-# gera também:
-#   dist/MatchRecorder-<versão>-win32-deps.zip (+ .sha256)
-#   dist/ffmpeg-7.1.1.tar.xz
-#   dist/x264-c24e06c2e184345ceb33eb20a15d1024d9fd3497.tar.gz
 ```
 
-O zip do add-on contém a pasta `MatchRecorder/` com `addon.ini`, `main.lua`, `ui/logo.png` e
-`MatchRecorderCore.dll` (sem código-fonte, sem `ipc/`/`work/`). A versão vem de `addon/addon.ini` e
-deve bater com `kNativeVersion` em `native/src/util.h`, `VERSION` em `addon/main.lua` e a documentação.
-As saídas ficam em `build/` e `dist/`; extraia `dist/MatchRecorder-<versão>.zip` na pasta de add-ons
-para instalar.
+Isso gera os mesmos dois arquivos de pacote em `dist/`. O Makefile ainda mantém os alvos opcionais `make release-deps` e `make release` para montar bundles de dependências/fontes localmente; **eles não são usados pelo workflow automatizado de GitHub Release**.
 
-Como a DLL linka estaticamente FFmpeg/x264 sob GPL, um release que inclui o zip do add-on também deve
-publicar as bibliotecas pré-compiladas e os tarballs das fontes correspondentes. O `make release`
-prepara o conjunto completo de assets; publique todos juntos:
+A DLL faz link estático com FFmpeg e x264 em configuração GPL. Publicar somente o ZIP instalável não elimina as obrigações aplicáveis de disponibilização do código-fonte correspondente. URLs, checksums, versões, receita de compilação e licenças estão documentados em [../../third_party/SOURCES.md](../../third_party/SOURCES.md). O pacote do add-on não é uma distribuição separada do FFmpeg.
 
-```bash
-git add .
-git commit -m "Match Recorder 1.3.0"
-git remote add origin git@github.com:<usuario>/MatchRecorder.git
-git push -u origin main
-make release
-gh release create v1.3.0 \
-  dist/MatchRecorder-1.3.0.zip dist/MatchRecorder-1.3.0.zip.sha256 \
-  dist/MatchRecorder-1.3.0-win32-deps.zip dist/MatchRecorder-1.3.0-win32-deps.zip.sha256 \
-  dist/ffmpeg-7.1.1.tar.xz dist/x264-c24e06c2e184345ceb33eb20a15d1024d9fd3497.tar.gz \
-  --title "Match Recorder 1.3.0" --notes-file CHANGELOG.md
-```
+O release normal é publicado executando o workflow em [GitHub Actions](https://github.com/mistowest/Uni2-MatchRecorder-Addon/actions/workflows/release.yml) ou enviando uma tag de versão compatível com `addon/addon.ini`. O workflow deriva a tag dessa versão e rejeita tags enviadas com versão divergente.
 
-(O `gh` é opcional; você também pode anexar os seis assets manualmente na página de Releases.)
-Detalhes de licença e fontes em [../../third_party/SOURCES.md](../../third_party/SOURCES.md).
+`dist/MatchRecorder-<versão>.zip` contém a pasta `MatchRecorder/` com `addon.ini`, `main.lua`, `ui/logo.png` e `MatchRecorderCore.dll` (não inclui `ipc/` nem `work/`). A versão é lida de `addon/addon.ini` e comparada com `kNativeVersion` em `native/src/util.h` e `VERSION` em `addon/main.lua`. Extraia o ZIP na pasta de add-ons do UNI2-IM para instalar.
 
 ## Arquivos gerados
 
