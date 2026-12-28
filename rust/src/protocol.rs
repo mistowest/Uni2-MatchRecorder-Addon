@@ -1,0 +1,178 @@
+//! Versioned JSON types shared with addon/main.lua (IPC protocol v1).
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const IPC_PROTOCOL_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IpcState {
+    pub proto: u32,
+    pub session: String,
+    pub seq: u64,
+    pub rev: u64,
+    pub time_ms: u64,
+    pub clock: f64,
+    pub epoch: u64,
+    pub scene: i32,
+    pub scene_frames: u32,
+    pub in_match: bool,
+    pub online: bool,
+    pub spectating: bool,
+    pub training: bool,
+    pub phase: String,
+    pub job: String,
+    pub active: Value,
+    pub events: BTreeMap<String, IpcEvent>,
+    pub cmd: Value,
+    pub settings: RecorderSettings,
+}
+
+impl Default for IpcState {
+    fn default() -> Self {
+        Self {
+            proto: IPC_PROTOCOL_VERSION,
+            session: String::new(),
+            seq: 0,
+            rev: 0,
+            time_ms: 0,
+            clock: 0.0,
+            epoch: 0,
+            scene: 0,
+            scene_frames: 0,
+            in_match: false,
+            online: false,
+            spectating: false,
+            training: false,
+            phase: "idle".into(),
+            job: String::new(),
+            active: Value::Null,
+            events: BTreeMap::new(),
+            cmd: Value::Object(Default::default()),
+            settings: RecorderSettings::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecorderSettings {
+    pub enabled: bool,
+    pub format: String,
+    pub encode: String,
+    pub crf: u8,
+    pub tail_sec: u8,
+    pub output_dir: String,
+    pub hud: bool,
+    pub quality: String,
+    pub fps: u8,
+    pub language: String,
+}
+
+impl Default for RecorderSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            format: "mp4".into(),
+            encode: "copy".into(),
+            crf: 20,
+            tail_sec: 0,
+            output_dir: String::new(),
+            hud: true,
+            quality: "leve".into(),
+            fps: 60,
+            language: "en".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IpcEvent {
+    pub id: u64,
+    #[serde(rename = "type")]
+    pub kind: IpcEventKind,
+    #[serde(default)]
+    pub job: String,
+    #[serde(default)]
+    pub clock: f64,
+    #[serde(default)]
+    pub time: u64,
+    #[serde(default)]
+    pub payload: EventPayload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IpcEventKind {
+    Prepare,
+    Started,
+    Ended,
+    Finish,
+    Abort,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventPayload {
+    pub offline: bool,
+    pub local_side: Option<i32>,
+    pub match_index: Option<u32>,
+    pub start_clock: Option<f64>,
+    pub fallback: bool,
+    pub ending: Option<String>,
+    pub winner: Option<i32>,
+    pub chara: Option<i32>,
+    pub chara_name: Option<String>,
+    pub steam_id: Option<String>,
+    pub rep_name: Option<String>,
+    pub rep_bytes: Option<u64>,
+    pub save_error: Option<String>,
+    pub no_capture: bool,
+    pub reason: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_lua_state_and_event_map() {
+        let json = r#"{
+            "proto":1,
+            "session":"123-abc",
+            "seq":9,
+            "rev":4,
+            "epoch":1700000000,
+            "phase":"recording",
+            "job":"20261228-120000",
+            "events":{"7":{
+                "id":7,
+                "type":"started",
+                "job":"20261228-120000",
+                "time":1700000000,
+                "payload":{"offline":true,"match_index":2,"start_clock":12.5}
+            }},
+            "settings":{"enabled":true,"format":"mkv","fps":30}
+        }"#;
+
+        let state: IpcState = serde_json::from_str(json).expect("valid IPC v1 state");
+        assert_eq!(state.proto, IPC_PROTOCOL_VERSION);
+        assert_eq!(state.events["7"].kind, IpcEventKind::Started);
+        assert_eq!(state.events["7"].payload.match_index, Some(2));
+        assert_eq!(state.settings.format, "mkv");
+        assert_eq!(state.settings.fps, 30);
+    }
+
+    #[test]
+    fn ignores_unknown_fields_for_forward_compatibility() {
+        let event: IpcEvent = serde_json::from_str(
+            r#"{"id":1,"type":"prepare","job":"job-a","payload":{"offline":false,"future":true},"future_field":42}"#,
+        )
+        .expect("unknown fields are ignored");
+        assert_eq!(event.kind, IpcEventKind::Prepare);
+    }
+}
