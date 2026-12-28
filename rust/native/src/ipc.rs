@@ -1,8 +1,8 @@
 //! Lua-compatible JSON IPC worker.
 //!
-//! This milestone owns the Rust-side transport and heartbeat. It deliberately
-//! does not acknowledge game events or claim to capture media until those
-//! pipelines have been migrated and are active.
+//! The worker owns transport, event ordering and the Rust session reducer.
+//! Media capture remains explicitly unavailable until its native pipeline is
+//! migrated; lifecycle events are synchronized without claiming a recording.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -12,13 +12,17 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
-use match_recorder_core::{CommandResult, HostState, IpcState};
+use match_recorder_core::{
+    CommandResult, HostState, IpcEvent, IpcState, RecorderSession,
+};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 const NOT_READY_MESSAGE: &str =
     "This command is not available while the Rust media pipeline is being migrated.";
+const MEDIA_MIGRATION_DETAIL: &str =
+    "Game events are synchronized; video and audio capture are not available in this migration milestone.";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
@@ -81,6 +85,7 @@ fn run(addon_dir: PathBuf) {
     let mut last_heartbeat = Instant::now() - HEARTBEAT_INTERVAL;
     let mut last_session = String::new();
     let mut last_command_seq = 0_u64;
+    let mut session = RecorderSession::default();
     let mut host = HostState::default();
 
     while RUNNING.load(Ordering::Acquire) {
@@ -89,16 +94,29 @@ fn run(addon_dir: PathBuf) {
                 if state.session != last_session {
                     last_session.clone_from(&state.session);
                     last_command_seq = 0;
+                    session = RecorderSession::default();
                     host.cmd_result = None;
                     host.ack_event = 0;
+                    host.cmd_seq = 0;
                 }
 
                 host.lua_session.clone_from(&state.session);
                 host.output_dir.clone_from(&state.settings.output_dir);
-                host.host_config.encoder = "Rust migration in progress".into();
+                host.host_config.encoder = "Rust media pipeline not yet available".into();
                 host.last_error.clear();
 
-                if state.cmd.seq > 0 && state.cmd.seq != last_command_seq {
+                if let Err(error) =
+                    process_pending_events(&state, &mut session, &mut host.ack_event, unix_epoch_seconds())
+                {
+                    host.last_error = format!("failed to process Lua event: {error}");
+                }
+
+                host.active_job.clone_from(&session.active_job);
+                host.active_matches = session.matches_started.max(session.matches_ended);
+                host.active_offline = session.offline;
+                host.active_reps = 0;
+
+                if state.cmd.seq > 0 && state.cmd.seq > last_command_seq {
                     last_command_seq = state.cmd.seq;
                     host.cmd_seq = state.cmd.seq;
                     host.cmd_result = Some(CommandResult {
@@ -122,11 +140,10 @@ fn run(addon_dir: PathBuf) {
             host.host_version = HOST_VERSION.into();
             host.updated_epoch = unix_epoch_seconds();
             host.updated_mono = started.elapsed().as_secs_f64();
+            // Do not report "capturing": this milestone only synchronizes state.
             host.state = "idle".into();
-            host.status_text = "Rust native host online".into();
-            host.detail =
-                "Lua IPC v1 connected; media capture is not active in this migration milestone."
-                    .into();
+            host.status_text = "Rust native controller online".into();
+            host.detail = MEDIA_MIGRATION_DETAIL.into();
 
             if let Err(error) = write_host_atomic(&paths.host, &host) {
                 host.last_error = format!("failed to write host IPC: {error}");
@@ -136,6 +153,33 @@ fn run(addon_dir: PathBuf) {
 
         thread::sleep(POLL_INTERVAL);
     }
+}
+
+fn process_pending_events(
+    state: &IpcState,
+    session: &mut RecorderSession,
+    ack_event: &mut u64,
+    now_epoch: u64,
+) -> Result<(), String> {
+    let mut events: Vec<&IpcEvent> = state
+        .events
+        .values()
+        .filter(|event| event.id > *ack_event)
+        .collect();
+    events.sort_by_key(|event| event.id);
+
+    for event in events {
+        // Apply to a candidate so malformed events never mutate the reducer
+        // while remaining unacknowledged in Lua's event queue.
+        let mut candidate = session.clone();
+        candidate
+            .apply(event, now_epoch)
+            .map_err(|error| format!("event {}: {error}", event.id))?;
+        *session = candidate;
+        *ack_event = event.id;
+    }
+
+    Ok(())
 }
 
 fn read_state(path: &Path) -> Option<IpcState> {
@@ -178,7 +222,7 @@ fn unix_epoch_seconds() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use match_recorder_core::{EventPayload, IpcEventKind};
 
     fn temp_dir() -> PathBuf {
         let nonce = SystemTime::now()
@@ -186,6 +230,17 @@ mod tests {
             .unwrap_or_default()
             .as_nanos();
         std::env::temp_dir().join(format!("match-recorder-ipc-{nonce}"))
+    }
+
+    fn event(id: u64, kind: IpcEventKind, job: &str) -> IpcEvent {
+        IpcEvent {
+            id,
+            kind,
+            job: job.into(),
+            clock: 0.0,
+            time: 0,
+            payload: EventPayload::default(),
+        }
     }
 
     #[test]
@@ -222,13 +277,59 @@ mod tests {
         let json = r#"{
             "proto":1,
             "session":"lua-session-2",
-            "cmd":{"seq":4,"name":"test_capture","arg":""},
+            "cmd":{"seq":4,"name":"test","arg":""},
             "settings":{"enabled":true,"format":"mp4"}
         }"#;
         let state: IpcState = serde_json::from_str(json).expect("Lua state should parse");
         assert_eq!(state.proto, IPC_PROTOCOL_VERSION);
         assert_eq!(state.session, "lua-session-2");
         assert_eq!(state.cmd.seq, 4);
-        assert_eq!(state.cmd.name, "test_capture");
+        assert_eq!(state.cmd.name, "test");
+    }
+
+    #[test]
+    fn pending_events_are_applied_in_numeric_order_and_acknowledged() {
+        let mut state = IpcState::default();
+        state.events.insert("10".into(), event(10, IpcEventKind::Finish, "series"));
+        state.events.insert("2".into(), event(2, IpcEventKind::Prepare, "series"));
+        state.events.insert("3".into(), event(3, IpcEventKind::Started, "series"));
+
+        let mut session = RecorderSession::default();
+        let mut ack = 0;
+        process_pending_events(&state, &mut session, &mut ack, 1_000)
+            .expect("events should be processed");
+
+        assert_eq!(ack, 10);
+        assert_eq!(session.last_event_id, 10);
+        assert_eq!(session.active_job, None);
+        assert_eq!(session.matches_started, 0);
+    }
+
+    #[test]
+    fn malformed_event_is_not_acknowledged_or_committed() {
+        let mut state = IpcState::default();
+        state.events.insert("1".into(), event(1, IpcEventKind::Prepare, ""));
+
+        let mut session = RecorderSession::default();
+        let mut ack = 0;
+        assert!(process_pending_events(&state, &mut session, &mut ack, 1_000).is_err());
+        assert_eq!(ack, 0);
+        assert_eq!(session.last_event_id, 0);
+        assert_eq!(session.active_job, None);
+    }
+
+    #[test]
+    fn replay_end_event_remains_accepted_when_delayed() {
+        let mut state = IpcState::default();
+        state.events.insert("1".into(), event(1, IpcEventKind::Prepare, "series"));
+        state.events.insert("2".into(), event(2, IpcEventKind::Ended, "series"));
+
+        let mut session = RecorderSession::default();
+        let mut ack = 0;
+        process_pending_events(&state, &mut session, &mut ack, 10_000)
+            .expect("ended events are accepted after the normal age window");
+
+        assert_eq!(ack, 2);
+        assert_eq!(session.matches_ended, 1);
     }
 }
