@@ -63,6 +63,7 @@ DEPS_PATH := $(abspath $(TC)):$(patsubst %/,%,$(dir $(abspath $(NASM)))):$$PATH
 JOBS ?= $(shell nproc 2>/dev/null || echo 2)
 
 CARGO ?= cargo
+PYTHON ?= python3
 RUST_TARGET ?= i686-pc-windows-gnu
 CARGO_TARGET_DIR ?= target
 RUST_LINKER ?= $(CC_CROSS)
@@ -76,7 +77,7 @@ RUST_LINKER_ENV := CARGO_TARGET_$(shell echo "$(RUST_TARGET)" | tr '[:lower:]-' 
 DLL := $(BUILD_DIR)/MatchRecorderCore.dll
 REQUIRED_LIBS := libavformat libavcodec libswresample libswscale libavutil libx264
 
-.PHONY: all deps deps-build build rust-build package release-deps release clean distclean check-env check-deps check-rust
+.PHONY: all deps deps-build build rust-build verify-dll package release-deps release clean distclean check-env check-deps check-rust
 
 all: build
 
@@ -134,6 +135,14 @@ check-deps:
 	   echo "ERROR: GNU MinGW-w64 i686 runtime libraries (libgcc.a/libgcc_eh.a) not found for $(CC_CROSS)." >&2; \
 	   echo "Install gcc-mingw-w64-i686 (and binutils-mingw-w64-i686)." >&2; \
 	   exit 1; \
+	 fi
+	@ld="$$("$(CC_CROSS)" -print-prog-name=ld 2>/dev/null)"; \
+	 if [ -x "$$ld" ]; then \
+	   v="$$("$$ld" --version 2>/dev/null | sed -n '1s/.* \([0-9][0-9.]*\).*/\1/p')"; \
+	   if [ -n "$$v" ] && [ "$$(printf '%s\n' '2.44' "$$v" | sort -V | head -n1)" != "2.44" ]; then \
+	     echo "ERROR: GNU ld $$v emits corrupt PE base relocations for TLS; install binutils >= 2.44 or set TC to a fixed toolchain." >&2; \
+	     exit 1; \
+	   fi; \
 	 fi
 	@if ! command -v "$(NASM)" >/dev/null 2>&1 && [ ! -x "$(NASM)" ]; then \
 	  echo "ERROR: NASM not found: $(NASM)" >&2; \
@@ -275,9 +284,14 @@ rust-build: check-env check-rust
 	 $(CARGO) build --locked -p match-recorder-native --target $(RUST_TARGET) --release
 	@mkdir -p "$(BUILD_DIR)"
 	@install -m 0644 "$(RUST_DLL)" "$(DLL)"
+	@"$(PYTHON)" scripts/verify-dll.py "$(DLL)"
 	@echo "[ok] $@"
 
 build: rust-build
+
+verify-dll:
+	@test -s "$(DLL)" || { echo "ERROR: DLL not found: $(DLL)" >&2; exit 1; }
+	@"$(PYTHON)" scripts/verify-dll.py "$(DLL)"
 
 # Builds the release zip only. Nothing is copied into the game or UNI2-IM folder.
 package: check-env build
@@ -288,7 +302,7 @@ package: check-env build
 	@install -m 0644 addon/ui/logo.png "$(BUILD_DIR)/pkg/MatchRecorder/ui/logo.png"
 	@install -m 0644 "$(DLL)" "$(BUILD_DIR)/pkg/MatchRecorder/MatchRecorderCore.dll"
 	@rm -f "$(DIST_DIR)/MatchRecorder-$(VERSION).zip" "$(DIST_DIR)/MatchRecorder-$(VERSION).zip.sha256"
-	@python3 -c 'import hashlib, pathlib, shutil, sys; name=sys.argv[1]; root=sys.argv[2]; base=sys.argv[3]; z=shutil.make_archive(name, "zip", root_dir=root, base_dir=base); p=pathlib.Path(z); h=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path(str(p)+".sha256").write_text(h+"  "+p.name+"\n"); print("Package:", z); print(h+"  "+p.name)' \
+	@$(PYTHON) -c 'import hashlib, pathlib, shutil, sys; name=sys.argv[1]; root=sys.argv[2]; base=sys.argv[3]; z=shutil.make_archive(name, "zip", root_dir=root, base_dir=base); p=pathlib.Path(z); h=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path(str(p)+".sha256").write_text(h+"  "+p.name+"\n"); print("Package:", z); print(h+"  "+p.name)' \
 		"$(DIST_DIR)/MatchRecorder-$(VERSION)" "$(BUILD_DIR)/pkg" "MatchRecorder"
 	@unzip -l "$(DIST_DIR)/MatchRecorder-$(VERSION).zip"
 
@@ -303,7 +317,7 @@ release-deps: deps
 	@cp -R third_party/licenses "$(BUILD_DIR)/pkg-deps/third_party/licenses"
 	@install -m 0644 third_party/README.md third_party/SOURCES.md "$(BUILD_DIR)/pkg-deps/third_party/"
 	@rm -f "$(DIST_DIR)/MatchRecorder-$(VERSION)-win32-deps.zip" "$(DIST_DIR)/MatchRecorder-$(VERSION)-win32-deps.zip.sha256"
-	@python3 -c 'import hashlib, pathlib, shutil, sys; name=sys.argv[1]; root=sys.argv[2]; base=sys.argv[3]; z=shutil.make_archive(name, "zip", root_dir=root, base_dir=base); p=pathlib.Path(z); h=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path(str(p)+".sha256").write_text(h+"  "+p.name+"\n"); print("Package:", z); print(h+"  "+p.name)' \
+	@$(PYTHON) -c 'import hashlib, pathlib, shutil, sys; name=sys.argv[1]; root=sys.argv[2]; base=sys.argv[3]; z=shutil.make_archive(name, "zip", root_dir=root, base_dir=base); p=pathlib.Path(z); h=hashlib.sha256(p.read_bytes()).hexdigest(); pathlib.Path(str(p)+".sha256").write_text(h+"  "+p.name+"\n"); print("Package:", z); print(h+"  "+p.name)' \
 		"$(DIST_DIR)/MatchRecorder-$(VERSION)-win32-deps" "$(BUILD_DIR)/pkg-deps" "third_party"
 	@unzip -l "$(DIST_DIR)/MatchRecorder-$(VERSION)-win32-deps.zip"
 

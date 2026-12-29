@@ -3,6 +3,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 pub mod abi;
+#[cfg(all(windows, target_env = "gnu", target_arch = "x86"))]
+mod gnu_hostname;
 mod ipc;
 mod logging;
 mod media;
@@ -12,29 +14,6 @@ use std::path::PathBuf;
 use std::ptr;
 
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
-
-// Rust's Windows GNU standard library references GetHostNameW, which is
-// missing from some MinGW-w64 ws2_32 import libraries. Provide the compatible
-// Winsock entry point using the universally available GetComputerNameW API.
-#[cfg(all(windows, target_env = "gnu"))]
-#[no_mangle]
-pub unsafe extern "system" fn GetHostNameW(name: *mut u16, name_len: usize) -> i32 {
-    if name.is_null() || name_len == 0 || name_len > u32::MAX as usize {
-        return -1;
-    }
-
-    #[link(name = "kernel32")]
-    unsafe extern "system" {
-        fn GetComputerNameW(buffer: *mut u16, size: *mut u32) -> i32;
-    }
-
-    let mut size = name_len as u32;
-    if unsafe { GetComputerNameW(name, &mut size) } != 0 {
-        0
-    } else {
-        -1
-    }
-}
 
 use abi::{Uni2AddonHost, UNI2_ADDON_API_VERSION};
 
