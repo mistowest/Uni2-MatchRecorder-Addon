@@ -116,7 +116,6 @@ jobs:
           DLL=build/MatchRecorderCore.dll
           ZIP="dist/MatchRecorder-${{ steps.version.outputs.version }}.zip"
           test -s "$DLL"
-          file "$DLL" | grep -qiE 'PE32.*Intel 80386'
           python3 scripts/verify-dll.py "$DLL"
           test -s "$ZIP"
           test -s "$ZIP.sha256"

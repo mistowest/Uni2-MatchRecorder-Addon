@@ -68,5 +68,4 @@ jobs:
           set -euo pipefail
           DLL=target/i686-pc-windows-gnu/release/match_recorder_native.dll
           test -s "$DLL"
-          file "$DLL"
           python3 scripts/verify-dll.py "$DLL"
