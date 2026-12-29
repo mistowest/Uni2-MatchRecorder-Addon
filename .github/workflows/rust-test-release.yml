@@ -1,0 +1,128 @@
+name: Publish Rust experimental test release
+
+on:
+  workflow_dispatch:
+    inputs:
+      prerelease_suffix:
+        description: "Release tag suffix"
+        required: true
+        default: "rust-test"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: match-recorder-rust-test-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-publish:
+    name: Build and publish experimental Rust package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout experimental branch
+        uses: actions/checkout@v4
+        with:
+          ref: experimental/rust-rewrite
+          fetch-depth: 0
+
+      - name: Read add-on version and prepare release tag
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^[[:space:]]*Version[[:space:]]*=[[:space:]]*//p' addon/addon.ini | tr -d '\r' | head -n1)"
+          test -n "$VERSION"
+          SUFFIX="${{ inputs.prerelease_suffix }}"
+          if [[ ! "$SUFFIX" =~ ^[a-zA-Z0-9.-]+$ ]]; then
+            echo "Invalid prerelease suffix: $SUFFIX" >&2
+            exit 1
+          fi
+          TAG="v${VERSION}-${SUFFIX}"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists; choose another suffix." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Install GNU MinGW-w64 and build utilities
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential curl git jq python3 xz-utils unzip nasm gcc-mingw-w64-i686 binutils-mingw-w64-i686
+
+      - name: Verify GNU MinGW-w64 i686 toolchain
+        run: |
+          set -euo pipefail
+          command -v i686-w64-mingw32-gcc
+          command -v i686-w64-mingw32-ar
+          command -v i686-w64-mingw32-ranlib
+          i686-w64-mingw32-gcc --version | head -n 1
+          nasm -v
+
+      - name: Install stable Rust with Win32 x86 target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-gnu
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build pinned FFmpeg and x264 dependencies
+        run: make deps JOBS=2 NASM=nasm
+
+      - name: Build and package add-on
+        run: make package JOBS=2 NASM=nasm
+
+      - name: Verify package and DLL
+        shell: bash
+        run: |
+          set -euo pipefail
+          DLL=build/MatchRecorderCore.dll
+          ZIP="dist/MatchRecorder-${{ steps.version.outputs.version }}.zip"
+          test -s "$DLL"
+          file "$DLL" | grep -qiE 'PE32.*Intel 80386'
+          i686-w64-mingw32-objdump -p "$DLL" > /tmp/dll-exports.txt
+          grep -q 'UNI2_AddonInit' /tmp/dll-exports.txt
+          grep -q 'UNI2_AddonShutdown' /tmp/dll-exports.txt
+          test -s "$ZIP"
+          test -s "$ZIP.sha256"
+          (cd dist && sha256sum -c "$(basename "$ZIP").sha256")
+          unzip -t "$ZIP"
+
+      - name: Publish GitHub pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ steps.version.outputs.commit }}
+          name: Match Recorder ${{ steps.version.outputs.version }} - Rust Experimental Test
+          prerelease: true
+          draft: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## Experimental Rust build
+
+            This is a test release compiled with the Rust native implementation from the experimental/rust-rewrite branch.
+
+            This build is intended for testing and feedback. The Rust migration is still experimental; successful compilation and packaging do not establish that every recording, audio capture, video capture, or replay feature has been fully validated in-game.
+
+            ### Build details
+            - Target: Windows Win32 x86
+            - Native implementation: Rust
+            - Toolchain: GNU MinGW-w64 i686
+            - Media dependencies: pinned FFmpeg/x264 static libraries
+
+            ### Please report
+            - Add-on loading or initialization failures
+            - Crashes or instability
+            - Recording, audio, video, or replay problems
+            - Windows or Proton/Wine compatibility issues
+
+            Keep a backup of your existing installation before testing.
+          files: |
+            dist/MatchRecorder-${{ steps.version.outputs.version }}.zip
+            dist/MatchRecorder-${{ steps.version.outputs.version }}.zip.sha256
