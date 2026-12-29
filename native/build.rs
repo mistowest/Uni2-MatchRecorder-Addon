@@ -88,6 +88,7 @@ fn main() {
         "bcrypt",
         "ole32",
         "shell32",
+        "ws2_32",
     ] {
         println!("cargo:rustc-link-lib={lib}");
     }
