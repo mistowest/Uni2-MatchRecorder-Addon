@@ -23,6 +23,7 @@ fn main() {
         .map(PathBuf::from)
         .unwrap_or_else(|| workspace_root.join("third_party").join("dist"));
     let lib_dir = dist.join("lib");
+    let deps_manifest = dist.join(".matchrecorder-deps");
     let required = [
         "libavformat.a",
         "libavcodec.a",
@@ -32,8 +33,47 @@ fn main() {
         "libx264.a",
     ];
     println!("cargo:rerun-if-changed={}", lib_dir.display());
-    if !required.iter().all(|name| lib_dir.join(name).is_file()) {
+    println!("cargo:rerun-if-changed={}", deps_manifest.display());
+
+    let present = required
+        .iter()
+        .filter(|name| lib_dir.join(name).is_file())
+        .count();
+    if present == 0 {
+        // No media libraries: keep the honest UnavailableMediaBackend fallback used by CI.
         return;
+    }
+    if present != required.len() {
+        panic!(
+            "incomplete FFmpeg/x264 static library set in {} ({present}/{} files); \
+             run `make deps`",
+            lib_dir.display(),
+            required.len()
+        );
+    }
+
+    let manifest_text = std::fs::read_to_string(&deps_manifest).unwrap_or_else(|error| {
+        panic!(
+            "{} contains FFmpeg/x264 static libraries but no dependency manifest ({}): {error}. \
+             Rebuild them with `make deps`; do not reuse an arbitrary FFMPEG_DIST.",
+            dist.display(),
+            deps_manifest.display()
+        )
+    });
+    // Keep these values in sync with FFMPEG_VERSION, X264_COMMIT and DEPS_CONFIG_ID in Makefile.
+    for expected in [
+        "format=1",
+        "ffmpeg=7.1.1",
+        "x264=c24e06c2e184345ceb33eb20a15d1024d9fd3497",
+        "config=minimal-static-gpl-v1",
+    ] {
+        if !manifest_text.lines().any(|line| line == expected) {
+            panic!(
+                "dependency manifest {} does not contain `{expected}`; \
+                 rebuild with `make deps`",
+                deps_manifest.display()
+            );
+        }
     }
 
     println!("cargo:rustc-cfg=ffmpeg");

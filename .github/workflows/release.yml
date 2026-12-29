@@ -46,19 +46,12 @@ jobs:
           sudo apt-get install -y build-essential curl git jq python3 xz-utils unzip \
             gcc-mingw-w64-i686 binutils-mingw-w64-i686
 
-      - name: Install pinned llvm-mingw toolchain
-        shell: bash
+      - name: Verify GNU MinGW-w64 i686 toolchain
         run: |
-          VERSION=20261215
-          ARCHIVE="llvm-mingw-${VERSION}-msvcrt-ubuntu-22.04-x86_64.tar.xz"
-          URL="https://github.com/mstorsjo/llvm-mingw/releases/download/${VERSION}/${ARCHIVE}"
-          curl -fL --retry 3 "$URL" -o /tmp/llvm-mingw.tar.xz
-          mkdir -p "$HOME/toolchains"
-          tar -xJf /tmp/llvm-mingw.tar.xz -C "$HOME/toolchains"
-          TOOLCHAIN="$HOME/toolchains/llvm-mingw-${VERSION}-msvcrt-ubuntu-22.04-x86_64/bin"
-          test -x "$TOOLCHAIN/i686-w64-mingw32-gcc"
-          echo "TC=$TOOLCHAIN" >> "$GITHUB_ENV"
-          echo "$TOOLCHAIN" >> "$GITHUB_PATH"
+          test -x /usr/bin/i686-w64-mingw32-gcc
+          test -x /usr/bin/i686-w64-mingw32-ar
+          test -x /usr/bin/i686-w64-mingw32-ranlib
+          /usr/bin/i686-w64-mingw32-gcc --version | head -n 1
 
       - name: Build and install NASM 2.16.03
         shell: bash
@@ -83,8 +76,6 @@ jobs:
         run: make deps JOBS=2
 
       - name: Package add-on only
-        env:
-          RUST_LINKER: /usr/bin/i686-w64-mingw32-gcc
         run: make package JOBS=2
 
       - name: Verify DLL architecture and exports
@@ -95,7 +86,7 @@ jobs:
           test -s "$DLL"
           file "$DLL"
           file "$DLL" | grep -qiE 'PE32.*Intel 80386'
-          "$TC/i686-w64-mingw32-objdump" -p "$DLL" > /tmp/dll-exports.txt
+          /usr/bin/i686-w64-mingw32-objdump -p "$DLL" > /tmp/dll-exports.txt
           grep -q 'UNI2_AddonInit' /tmp/dll-exports.txt
           grep -q 'UNI2_AddonShutdown' /tmp/dll-exports.txt
           test -s "dist/MatchRecorder-${{ steps.version.outputs.value }}.zip"

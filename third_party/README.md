@@ -21,7 +21,9 @@ there is no separate prebuilt FFmpeg/x264 dependency bundle.
 ## Building the libraries
 
 Requirements: Linux x86_64 with `make`, `bash`, `curl`, `tar`, `xz`, `sha256sum`, NASM and the
-llvm-mingw i686 toolchain (see [../docs/BUILD.md](../docs/BUILD.md)).
+GNU MinGW-w64 i686 toolchain (`gcc-mingw-w64-i686` / `binutils-mingw-w64-i686` on Debian/Ubuntu;
+see [../docs/BUILD.md](../docs/BUILD.md)). The same GNU toolchain must be used to link the Rust DLL;
+do not mix it with llvm-mingw.
 
 ```bash
 make deps
@@ -31,10 +33,15 @@ This downloads and verifies the two source tarballs, configures and compiles x26
 installs only the headers and libraries listed below into `third_party/dist/`. Build logs are kept
 under `third_party/src/logs/` if a step fails.
 
-Relevant Makefile variables: `TC` (llvm-mingw `bin/`), `NASM`, `JOBS` (parallel jobs),
-`FFMPEG_DIST` (install prefix, default `third_party/dist`), `DEPS_CACHE` (source cache, default
-`third_party/cache`) and `DEPS_PREFIX` (configure prefix embedded in the libraries, default
-`/opt/uni2-mr`).
+Relevant Makefile variables: `TC` (GNU MinGW-w64 i686 `bin/`, auto-detected from `PATH` with
+`/usr/bin` fallback), `NASM`, `JOBS` (parallel jobs), `FFMPEG_DIST` (install prefix, default
+`third_party/dist`), `DEPS_CACHE` (source cache, default `third_party/cache`) and `DEPS_PREFIX`
+(configure prefix embedded in the libraries, default `/opt/uni2-mr`).
+
+`make deps` writes `third_party/dist/.matchrecorder-deps` with the manifest format, pinned FFmpeg
+and x264 versions, build-configuration identifier and the GNU compiler version. `make deps`
+rebuilds when that compiler version no longer matches, and `make build` / `native/build.rs` refuse
+a partial directory or one built with a different toolchain/configuration.
 
 ### Preparing dependencies locally
 
@@ -74,7 +81,7 @@ existing object to `libavcodec.a` with `ar` before installing; no upstream sourc
 |---|---|
 | FFmpeg | 7.1.1 (official `ffmpeg-7.1.1.tar.xz` release tarball) |
 | x264 | commit `c24e06c2e184345ceb33eb20a15d1024d9fd3497` (`x264.pc` reports `0.164.x`) |
-| Toolchain | `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64` (i686-w64-mingw32) |
+| Toolchain | GNU MinGW-w64 i686 (`i686-w64-mingw32-gcc`; `gcc-mingw-w64-i686` + `binutils-mingw-w64-i686` tested on Debian 13) |
 | NASM | 2.16.03 |
 | Mod API | UNI2-IM Addon API v7 (mirrored in `native/src/abi.rs`) |
 

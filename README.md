@@ -85,9 +85,9 @@ UNI2-IM/Addons/MatchRecorder/
 ### Option B — build from source
 
 Prerequisites: Rust stable (>= 1.80) with the `i686-pc-windows-gnu` target
-(`rustup target add i686-pc-windows-gnu`), a 32-bit MinGW GNU linker (`gcc-mingw-w64-i686` /
-`binutils-mingw-w64-i686` on Ubuntu), and the toolchain/NASM needed for `make deps` (see
-[docs/BUILD.md](docs/BUILD.md)).
+(`rustup target add i686-pc-windows-gnu`), the GNU MinGW-w64 i686 toolchain (`gcc-mingw-w64-i686` /
+`binutils-mingw-w64-i686` on Debian/Ubuntu) and NASM. The same GNU toolchain builds the pinned
+FFmpeg/x264 libraries and links the DLL; see [docs/BUILD.md](docs/BUILD.md).
 
 ```bash
 git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder

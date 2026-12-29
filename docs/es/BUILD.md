@@ -33,26 +33,26 @@ extrae el zip o copia los cuatro archivos de ejecución (o usa tu gestor de mods
   `tar`, `xz` y `sha256sum`.
 - **Rust stable (>= 1.80)** con el target **`i686-pc-windows-gnu`**
   (`rustup target add i686-pc-windows-gnu`) y Cargo.
-- **Toolchain GNU MinGW de 32 bits** para enlazar la DLL Rust: en Ubuntu,
-  `gcc-mingw-w64-i686` y `binutils-mingw-w64-i686` proporcionan `i686-w64-mingw32-gcc` e
-  `i686-w64-mingw32-objdump`. Si se desea otro enlazador o un toolchain llvm-mingw aparece primero en
-  `PATH`, pasa `RUST_LINKER=/ruta/a/i686-w64-mingw32-gcc` (o define
-  `CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER`).
-- **llvm-mingw i686** — probado con `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64` (binarios
-  `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`, `i686-w64-mingw32-ranlib` e
-  `i686-w64-mingw32-objdump`). Se usa para compilar las bibliotecas estáticas FFmpeg/x264 fijadas.
-  El Makefile lo busca por defecto en
-  `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin`; usa
-  `TC=/ruta/a/bin` para indicar otra ubicación.
-- **NASM 2.16.03** para los fuentes de ensamblador de x264/FFmpeg. El Makefile usa el `nasm` del
-  `PATH` si existe; si no, `$HOME/build-uni2-mr/nasm/nasm`. Usa `NASM=/ruta/a/nasm` para indicar otro
-  ejecutable.
+- **Toolchain GNU MinGW-w64 i686** — en Debian/Ubuntu, `gcc-mingw-w64-i686` y
+  `binutils-mingw-w64-i686` proporcionan `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`,
+  `i686-w64-mingw32-ranlib` e `i686-w64-mingw32-objdump`. El **mismo** toolchain compila las
+  bibliotecas estáticas FFmpeg/x264 y enlaza la DLL Rust. No lo mezcles con llvm-mingw: el Makefile
+  rechaza LLVM/Clang y toolchains distintos entre dependencias y enlazador, en lugar de fallar
+  después con símbolos ausentes de `libgcc` o `ftime32`.
+- **NASM** (paquete `nasm`; 2.16.03 probado) para los fuentes de ensamblador de x264/FFmpeg.
+  Instálalo en el `PATH` o pasa `NASM=/ruta/a/nasm`.
 - La ABI de la API v7 de UNI2-IM Addon está reflejada en `native/src/abi.rs`.
 
 Las bibliotecas estáticas de FFmpeg/x264 no se guardan en git. `make deps` descarga los tarballs
 fijados, verifica sus checksums SHA-256 y los compila en `third_party/dist` (detalles en
 [../../third_party/README.md](../../third_party/README.md)). GitHub Releases no ofrece un ZIP
 precompilado de estas dependencias.
+
+El Makefile detecta `i686-w64-mingw32-gcc` en el `PATH` (con fallback a `/usr/bin`), pasa ese
+compilador explícitamente a Cargo como enlazador Rust y registra la versión del compilador, las
+versiones fijadas y la configuración de build en `third_party/dist/.matchrecorder-deps`. `make deps`
+recompila cuando el compilador registrado ya no coincide, y `make build` rechaza un directorio de
+dependencias generado por otro toolchain o sin manifiesto.
 
 ## Bibliotecas de terceros
 
@@ -98,8 +98,8 @@ Variables opcionales:
 
 | Variable | Predeterminado | Descripción |
 |---|---|---|
-| `TC` | `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin` | Directorio `bin/` de llvm-mingw i686 usado por `make deps` |
-| `NASM` | `nasm` del `PATH`, si no `$HOME/build-uni2-mr/nasm/nasm` | Ejecutable de NASM |
+| `TC` | directorio de `i686-w64-mingw32-gcc` en el `PATH`, si no `/usr/bin` | Directorio `bin/` de GNU MinGW-w64 i686 usado en `make deps` y en el enlace Rust |
+| `NASM` | `nasm` del `PATH` | Ejecutable de NASM |
 | `JOBS` | `nproc` | Trabajos en paralelo de `make deps` |
 | `FFMPEG_DIST` | `third_party/dist` | Prefijo de instalación de `include/` y `lib/` (FFmpeg/x264 estáticos) |
 | `DEPS_CACHE` | `third_party/cache` | Caché de los tarballs de fuentes verificados |
@@ -107,7 +107,7 @@ Variables opcionales:
 | `CARGO` | `cargo` | Ejecutable de Cargo |
 | `RUST_TARGET` | `i686-pc-windows-gnu` | Target Rust de la DLL |
 | `CARGO_TARGET_DIR` | `target` | Directorio de build de Cargo |
-| `RUST_LINKER` | vacío | Enlazador opcional para el target Windows GNU de Rust |
+| `RUST_LINKER` | `$(TC)/i686-w64-mingw32-gcc` | Enlazador Rust Windows GNU; debe coincidir con el toolchain que generó `third_party/dist` (normalmente no lo definas) |
 | `BUILD_DIR` | `build` | Directorio de salida/build |
 | `DIST_DIR` | `dist` | Directorio de los assets de release |
 | `VERSION` | leída de `addon/addon.ini` | Sobrescribe la versión del paquete (`x.y.z`) |
@@ -116,21 +116,24 @@ El Makefile ejecuta:
 
 ```bash
 FFMPEG_DIST="$PWD/third_party/dist" \
+  CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER="$TC/i686-w64-mingw32-gcc" \
   cargo build --locked -p match-recorder-native \
   --target i686-pc-windows-gnu --release
 ```
 
 `native/build.rs` localiza las bibliotecas estáticas en `FFMPEG_DIST` (predeterminado
-`third_party/dist`), imprime la ruta de búsqueda y enlaza:
+`third_party/dist`), exige que el manifiesto `.matchrecorder-deps` coincida con las
+versiones/configuración fijadas, imprime la ruta de búsqueda y enlaza:
 
 ```
 avformat avcodec swresample swscale avutil x264 bcrypt ole32 shell32
 ```
 
 También pasa `-Wl,--kill-at` para el target Windows GNU, de modo que los exports `extern "system"`
-queden sin decoración. Cuando las bibliotecas FFmpeg no están presentes, la compilación sigue
-funcionando sin la cfg `ffmpeg` y usa el fallback honesto `UnavailableMediaBackend`; esa es la
-configuración probada por el workflow Rust de CI (sin requerir `third_party/dist`).
+queden sin decoración. Cuando no hay ninguna biblioteca FFmpeg presente (por ejemplo en el check de
+CI de Rust), la compilación sigue funcionando sin la cfg `ffmpeg` y usa el fallback honesto
+`UnavailableMediaBackend`. Un directorio incompleto o sin manifiesto se rechaza en vez de enlazarse
+por accidente.
 
 Comprobar los exports:
 
@@ -222,7 +225,7 @@ El workflow automatizado de GitHub Actions compila la DLL nativa, crea el paquet
 - `MatchRecorder-<versión>.zip` — complemento completo para instalar (archivos Lua, logo, manifiesto y DLL).
 - `MatchRecorder-<versión>.zip.sha256` — checksum del paquete.
 
-El workflow ejecuta `make deps` para compilar las bibliotecas estáticas FFmpeg/x264 que necesita la DLL y después ejecuta `make package` con el toolchain Rust y el enlazador GNU MinGW para generar `MatchRecorderCore.dll`. Estas bibliotecas quedan enlazadas dentro de la DLL; no se adjunta al GitHub Release ningún ejecutable FFmpeg, ZIP separado de dependencias ni archivo de fuentes FFmpeg/x264.
+El workflow instala el toolchain GNU MinGW-w64 i686 y NASM, ejecuta `make deps` para compilar las bibliotecas estáticas FFmpeg/x264 que necesita la DLL y después ejecuta `make package` con el mismo enlazador GNU MinGW para generar `MatchRecorderCore.dll`. Estas bibliotecas quedan enlazadas dentro de la DLL; no se adjunta al GitHub Release ningún ejecutable FFmpeg, ZIP separado de dependencias ni archivo de fuentes FFmpeg/x264.
 
 Para compilar localmente:
 

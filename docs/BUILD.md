@@ -32,21 +32,15 @@ the four runtime files yourself (or use your mod manager).
   assembly), `curl`, `tar`, `xz` and `sha256sum`.
 - **Rust stable (>= 1.80)** with the **`i686-pc-windows-gnu`** target
   (`rustup target add i686-pc-windows-gnu`) and Cargo.
-- **32-bit MinGW GNU toolchain** for linking the Rust DLL: on Ubuntu
+- **GNU MinGW-w64 i686 toolchain** — on Debian/Ubuntu
   `gcc-mingw-w64-i686` and `binutils-mingw-w64-i686` provide
-  `i686-w64-mingw32-gcc` and `i686-w64-mingw32-objdump`. If another linker is
-  desired or an llvm-mingw toolchain appears first in `PATH`, pass
-  `RUST_LINKER=/path/to/i686-w64-mingw32-gcc` (or set
-  `CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER`).
-- **llvm-mingw i686** — tested with `llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64`
-  (binaries `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`,
-  `i686-w64-mingw32-ranlib` and `i686-w64-mingw32-objdump`). It is used to build
-  the pinned FFmpeg/x264 static libraries. The Makefile looks for it by default
-  at `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin`;
-  override with `TC=/path/to/bin`.
-- **NASM 2.16.03** for the x264/FFmpeg assembly sources. The Makefile uses
-  `nasm` from `PATH` if present and otherwise falls back to
-  `$HOME/build-uni2-mr/nasm/nasm`; override with `NASM=/path/to/nasm`.
+  `i686-w64-mingw32-gcc`, `i686-w64-mingw32-ar`, `i686-w64-mingw32-ranlib` and
+  `i686-w64-mingw32-objdump`. The **same** toolchain builds the pinned
+  FFmpeg/x264 libraries and links the Rust DLL. Do not mix it with llvm-mingw:
+  the Makefile rejects LLVM/Clang and mixed dependency/linker toolchains instead
+  of failing later with missing `libgcc` or `ftime32` symbols.
+- **NASM** (`nasm` package; 2.16.03 tested) for the x264/FFmpeg assembly
+  sources. Install it in `PATH` or pass `NASM=/path/to/nasm`.
 - The UNI2-IM Addon API v7 ABI is mirrored in `native/src/abi.rs`.
 
 The static FFmpeg/x264 libraries are not stored in git. `make deps` downloads
@@ -54,6 +48,13 @@ the pinned source tarballs, verifies their SHA-256 checksums and builds them
 into `third_party/dist` (details in
 [../third_party/README.md](../third_party/README.md)). There is no prebuilt
 dependency ZIP in GitHub Releases.
+
+The Makefile detects `i686-w64-mingw32-gcc` from `PATH` (falling back to
+`/usr/bin`), passes that compiler explicitly to Cargo as the Rust linker, and
+records the compiler version, pinned source versions and build configuration in
+`third_party/dist/.matchrecorder-deps`. `make deps` rebuilds when the recorded
+compiler no longer matches, and `make build` refuses a dependency directory
+built by another toolchain or without a manifest.
 
 ## Third-party libraries
 
@@ -104,8 +105,8 @@ Optional variables:
 
 | Variable | Default | Description |
 |---|---|---|
-| `TC` | `$HOME/build-uni2-mr/toolchain/llvm-mingw-20261215-msvcrt-ubuntu-22.04-x86_64/bin` | llvm-mingw i686 `bin/` directory used by `make deps` |
-| `NASM` | `nasm` in `PATH`, else `$HOME/build-uni2-mr/nasm/nasm` | NASM executable |
+| `TC` | directory of `i686-w64-mingw32-gcc` in `PATH`, else `/usr/bin` | GNU MinGW-w64 i686 `bin/` directory used for both `make deps` and the Rust link |
+| `NASM` | `nasm` in `PATH` | NASM executable |
 | `JOBS` | `nproc` | Parallel jobs for `make deps` |
 | `FFMPEG_DIST` | `third_party/dist` | Install prefix for `include/` and `lib/` (static FFmpeg/x264) |
 | `DEPS_CACHE` | `third_party/cache` | Cache for the verified source tarballs |
@@ -113,7 +114,7 @@ Optional variables:
 | `CARGO` | `cargo` | Cargo executable |
 | `RUST_TARGET` | `i686-pc-windows-gnu` | Rust target triple for the DLL |
 | `CARGO_TARGET_DIR` | `target` | Cargo build directory |
-| `RUST_LINKER` | unset | Optional linker for the Rust Windows GNU target |
+| `RUST_LINKER` | `$(TC)/i686-w64-mingw32-gcc` | Rust Windows GNU linker; must match the toolchain that built `third_party/dist` (normally leave unset) |
 | `BUILD_DIR` | `build` | Output/build directory |
 | `DIST_DIR` | `dist` | Release asset directory |
 | `VERSION` | read from `addon/addon.ini` | Override the package version (`x.y.z`) |
@@ -122,22 +123,25 @@ The Makefile invokes:
 
 ```bash
 FFMPEG_DIST="$PWD/third_party/dist" \
+  CARGO_TARGET_I686_PC_WINDOWS_GNU_LINKER="$TC/i686-w64-mingw32-gcc" \
   cargo build --locked -p match-recorder-native \
   --target i686-pc-windows-gnu --release
 ```
 
 `native/build.rs` locates the static libraries under `FFMPEG_DIST` (default
-`third_party/dist`), prints the link search path and links:
+`third_party/dist`), requires the `.matchrecorder-deps` manifest to match the
+pinned versions/configuration, prints the link search path and links:
 
 ```
 avformat avcodec swresample swscale avutil x264 bcrypt ole32 shell32
 ```
 
 It also passes `-Wl,--kill-at` for the Windows GNU target so the `extern
-"system"` exports are undecorated. When the FFmpeg libraries are not present,
-the build still succeeds without the `ffmpeg` cfg and uses the honest
-`UnavailableMediaBackend` fallback; this is the configuration tested by the
-Rust CI workflow (no `third_party/dist` required).
+"system"` exports are undecorated. When no FFmpeg libraries are present at all
+(for example in the Rust CI check), the build still succeeds without the
+`ffmpeg` cfg and uses the honest `UnavailableMediaBackend` fallback. A partial
+or unmanifested library directory is rejected instead of being linked by
+accident.
 
 Check the exports:
 
@@ -234,9 +238,10 @@ package checksum, and publishes **only**:
 - `MatchRecorder-<version>.zip` — the complete installable add-on (Lua files, logo, manifest and DLL).
 - `MatchRecorder-<version>.zip.sha256` — package checksum.
 
-The workflow runs `make deps` to compile the pinned FFmpeg/x264 static libraries
-required by the DLL, then runs `make package` with the Rust toolchain and GNU
-MinGW linker to build `MatchRecorderCore.dll`. Those libraries are linked into
+The workflow installs the GNU MinGW-w64 i686 toolchain and NASM, runs
+`make deps` to compile the pinned FFmpeg/x264 static libraries required by the
+DLL, then runs `make package` with the same GNU MinGW linker to build
+`MatchRecorderCore.dll`. Those libraries are linked into
 the DLL; no separate FFmpeg executable, dependency ZIP or FFmpeg/x264 source
 archive is attached to the GitHub Release.
 

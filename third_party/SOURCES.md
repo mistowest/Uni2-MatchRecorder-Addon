@@ -16,7 +16,9 @@ Both upstream archives are used **unmodified**. The complete build recipe is the
 in [../Makefile](../Makefile):
 
 - downloads the two archives into `third_party/cache/` and verifies their SHA-256 checksums;
-- builds static `i686-w64-mingw32` libraries with the neutral configure prefix `/opt/uni2-mr`;
+- builds static `i686-w64-mingw32` libraries with one GNU MinGW-w64 i686 toolchain and the neutral
+  configure prefix `/opt/uni2-mr`, recording the compiler version and configuration identifier in
+  `third_party/dist/.matchrecorder-deps` (the same toolchain links the Rust DLL);
 - installs only the headers and six static libraries needed by the DLL into `third_party/dist/`
   (`libavcodec`, `libavformat`, `libavutil`, `libswscale`, `libswresample`, `libx264`);
 - configures FFmpeg minimally (`--enable-static --disable-programs --disable-doc

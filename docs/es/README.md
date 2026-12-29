@@ -79,9 +79,9 @@ Las carpetas `ipc/` y `work/` las crea el complemento automáticamente en tiempo
 ### Opción B — compilar desde el código fuente
 
 Requisitos: Rust stable (>= 1.80) con el target `i686-pc-windows-gnu`
-(`rustup target add i686-pc-windows-gnu`), un enlazador GNU MinGW de 32 bits (`gcc-mingw-w64-i686` /
-`binutils-mingw-w64-i686` en Ubuntu) y el toolchain/NASM necesarios para `make deps` (ver
-[BUILD.md](BUILD.md)).
+(`rustup target add i686-pc-windows-gnu`), el toolchain GNU MinGW-w64 i686 (`gcc-mingw-w64-i686` /
+`binutils-mingw-w64-i686` en Debian/Ubuntu) y NASM. El mismo toolchain GNU compila las bibliotecas
+FFmpeg/x264 fijadas y enlaza la DLL; ver [BUILD.md](BUILD.md).
 
 ```bash
 git clone https://github.com/mistowest/Uni2-MatchRecorder-Addon MatchRecorder

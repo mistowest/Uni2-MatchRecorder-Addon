@@ -18,6 +18,11 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
     the ABI is mirrored in `native/src/abi.rs`;
   - `Makefile` and GitHub workflows build the Rust workspace (Rust >= 1.80, `i686-pc-windows-gnu`,
     GNU MinGW linker) and validate `NATIVE_VERSION` in `src/platform.rs`;
+  - one GNU MinGW-w64 i686 toolchain now builds the pinned FFmpeg/x264 libraries and links the Rust
+    DLL; the Makefile passes that linker to Cargo automatically, rejects LLVM-MinGW and mismatched
+    linkers, records versions/configuration/compiler in `third_party/dist/.matchrecorder-deps`, and
+    `native/build.rs` rejects partial or unmanifested static libraries; the release workflow no
+    longer installs llvm-mingw;
   - documentation updated for the Rust-only layout and workflow.
 
 ## [1.3.0] — 2026-12-28
