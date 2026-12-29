@@ -36,7 +36,6 @@ pub unsafe extern "system" fn GetHostNameW(name: *mut u16, name_len: usize) -> i
     }
 }
 
-
 use abi::{Uni2AddonHost, UNI2_ADDON_API_VERSION};
 
 pub const CORE_IPC_PROTOCOL_VERSION: u32 = match_recorder_core::protocol::IPC_PROTOCOL_VERSION;
